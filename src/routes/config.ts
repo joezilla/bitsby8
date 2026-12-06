@@ -10,7 +10,8 @@
  * - `PUT  /api/config/terminal` | written back to the config file the daemon loaded at
  * - `PUT  /api/config/logging`  | startup. Restart is not triggered here (Phase 2).
  * - `PUT  /api/config/data`     |
- * - `PUT  /api/config/jev`      /
+ * - `PUT  /api/config/jev`      |
+ * - `PUT  /api/config/keyboard` /
  */
 
 import { Router, Request, Response } from 'express';
@@ -32,6 +33,7 @@ import {
   LoggingSchema,
   DataSchema,
   JevSchema,
+  KeyboardSchema,
   loadOverridesFile,
 } from '../config';
 import { setMcpHttpEnabled, isMcpHttpEnabled, activeMcpSessionCount } from '../mcp-http';
@@ -106,6 +108,10 @@ export function registerConfigRoutes(router: Router, deps: Dependencies): void {
       // Jev (advisory AI). `apiKey` is a secret and is stripped here the same
       // way the top-level apiKey is; presence is reported by /api/config/status.
       jev: safe.jev ? { ...safe.jev, apiKey: undefined } : undefined,
+
+      // USB keyboard → terminal (install-time defaults; enabled/device have
+      // live overrides on /api/settings).
+      keyboard: safe.keyboard ?? undefined,
     });
   });
 
@@ -515,6 +521,21 @@ export function registerConfigRoutes(router: Router, deps: Dependencies): void {
       if (!jev) return config;
       const { apiKey, ...rest } = jev;
       return { ...config, jev: { ...rest, apiKeySet: !!apiKey } };
+    },
+  });
+
+  // Keyboard is a GROUPED section too: deep-merge so `{keyboard:{grab:false}}`
+  // doesn't wipe a saved device/enabled. No secret, so no redaction.
+  registerSectionPut(router, deps, '/api/config/keyboard', KeyboardSchema, {
+    prepare: async (patch) => {
+      const incoming = ((patch as { keyboard?: Record<string, unknown> }).keyboard ?? {}) as Record<string, unknown>;
+      let existing: Record<string, unknown> = {};
+      if (deps.overrideConfigFilePath) {
+        const loaded = await loadOverridesFile(deps.overrideConfigFilePath);
+        existing = ((loaded?.config as { keyboard?: Record<string, unknown> } | undefined)?.keyboard ??
+          {}) as Record<string, unknown>;
+      }
+      return { keyboard: { ...existing, ...incoming } };
     },
   });
 

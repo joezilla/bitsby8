@@ -113,6 +113,30 @@ export const JevConfigSchema = z.object({
 /** Section wrapper so `PUT /api/config/jev` takes `{ jev: { ... } }`. */
 export const JevSchema = z.object({ jev: JevConfigSchema.optional() });
 
+// keyboard.*: physical USB keyboard → terminal serial port (Linux/Pi).
+// Install-time defaults, restart-required. `enabled` and `device` can be
+// overridden live from the UI (DB settings keyboardCaptureEnabled/-Device).
+export const KeyboardConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  /** 'auto' (first /dev/input/by-id/*-event-kbd) or an absolute device path. */
+  device: z
+    .string()
+    .refine((v) => v === 'auto' || (v.startsWith('/dev/input/') && !v.includes('..')), {
+      message: "device must be 'auto' or a path under /dev/input/",
+    })
+    .optional(),
+  layout: z.enum(['us']).optional(),
+  /** Take the device exclusively so the Pi's local console doesn't also see the keys. */
+  grab: z.boolean().optional(),
+  backspace: z.enum(['bs', 'del']).optional(),
+  enter: z.enum(['cr', 'crlf', 'lf']).optional(),
+  /** Override the location of the bitsby8-kbdgrab helper. */
+  helperPath: z.string().optional(),
+});
+
+/** Section wrapper so `PUT /api/config/keyboard` takes `{ keyboard: { ... } }`. */
+export const KeyboardSchema = z.object({ keyboard: KeyboardConfigSchema.optional() });
+
 // ---------------------------------------------------------------------------
 // Top-level schema
 // ---------------------------------------------------------------------------
@@ -128,6 +152,7 @@ export const ConfigSchema = z
     ...DataSchema.shape,
     system: SystemSchema.optional(),
     jev: JevConfigSchema.optional(),
+    keyboard: KeyboardConfigSchema.optional(),
   })
   .passthrough();
 
@@ -149,6 +174,7 @@ export const OverrideConfigSchema = z
     ...DataSchema.shape,
     system: SystemSchema.optional(),
     jev: JevConfigSchema.optional(),
+    keyboard: KeyboardConfigSchema.optional(),
   })
   .passthrough();
 
@@ -490,6 +516,15 @@ export function getExampleConfig(): string {
     jev: {
       enabled: false,
       apiKey: null as string | null,
+    },
+    // Physical USB keyboard → terminal serial port (Linux). The UI can switch
+    // it on/off and pick the device live; these are the install-time defaults.
+    keyboard: {
+      enabled: false,
+      device: 'auto',
+      grab: true,
+      backspace: 'del',
+      enter: 'cr',
     },
   };
 

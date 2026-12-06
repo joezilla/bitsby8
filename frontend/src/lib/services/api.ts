@@ -23,6 +23,8 @@ import type {
   ProfileValidation,
   InstancePostmortem,
   JevSection,
+  KeyboardSection,
+  KeyboardSettings,
   ProfileCardInstance,
   InstanceStatus,
   InstanceSnapshot,
@@ -255,12 +257,14 @@ export const api = {
         lastStatus: number | null;
         lastRequestAt: string | null;
       };
-    }>('/api/settings'),
+    } & KeyboardSettings>('/api/settings'),
   putSettings: (patch: {
     multiClientServing?: boolean;
     writeMaster?: string;
     jevProfileAdvisor?: boolean;
     jevPostmortem?: boolean;
+    keyboardCaptureEnabled?: boolean | null;
+    keyboardCaptureDevice?: string | null;
   }) =>
     request<{
       success: boolean;
@@ -277,7 +281,7 @@ export const api = {
         lastStatus: number | null;
         lastRequestAt: string | null;
       };
-    }>('/api/settings', {
+    } & KeyboardSettings>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
@@ -482,6 +486,14 @@ export const api = {
     }>('/api/config/jev', {
       method: 'PUT',
       body: JSON.stringify({ jev: patch }),
+      headers: ifMatch ? { 'If-Match': ifMatch } : {},
+    }),
+  /** USB keyboard install-time defaults. Nested body (`{ keyboard: {...} }`),
+   *  deep-merged server-side; restart-required. */
+  putKeyboardConfig: (patch: Partial<KeyboardSection>, ifMatch?: string) =>
+    request<{ success: true; config: ConfigDoc; mtimeMs: number; restartRequired: boolean }>('/api/config/keyboard', {
+      method: 'PUT',
+      body: JSON.stringify({ keyboard: patch }),
       headers: ifMatch ? { 'If-Match': ifMatch } : {},
     }),
   putTerminalConfig: (patch: Partial<TerminalSection>, ifMatch?: string) =>

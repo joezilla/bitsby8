@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '$lib/services/api';
-  import { serverStatus, terminalStatus } from '$lib/services/socket';
+  import { serverStatus, terminalStatus, keyboardStatus } from '$lib/services/socket';
   import Button from '$lib/components/shared/Button.svelte';
   import IconButton from '$lib/components/shared/IconButton.svelte';
   import Icon from '$lib/components/shared/Icon.svelte';
@@ -13,7 +13,13 @@
   import RestartBanner from '$lib/components/shared/RestartBanner.svelte';
   import { showToast } from '$lib/stores/toast';
   import { setRestartPending } from '$lib/stores/configDirty';
-  import type { SerialPortInfo, ConfigDoc, ConfigStatus } from '$lib/types/api';
+  import type {
+    SerialPortInfo,
+    ConfigDoc,
+    ConfigStatus,
+    KeyboardDevice,
+    KeyboardCaptureStatus,
+  } from '$lib/types/api';
 
   let config = $state<ConfigDoc | null>(null);
   let configStatus = $state<ConfigStatus | null>(null);
@@ -58,6 +64,26 @@
   });
   let multiClientBusy = $state(false);
   let writeMaster = $state('serial');
+  // USB keyboard → terminal. Same two layers as Jev:
+  //  - `keyboardForm` is the config-file section (install-time defaults,
+  //    restart-required) and rides the save bar;
+  //  - the live overrides below are DB-backed and apply on change.
+  //    `null` = inherit the file default.
+  let kbdLiveEnabled = $state<boolean | null>(null);
+  let kbdLiveDevice = $state<string | null>(null);
+  let kbdDefaults = $state<{ enabled: boolean; device: string }>({ enabled: false, device: 'auto' });
+  let kbdDevices = $state<KeyboardDevice[]>([]);
+  let kbdInitialStatus = $state<KeyboardCaptureStatus | null>(null);
+  let kbdBusy = $state(false);
+  let kbdAdvancedOpen = $state(false);
+  const keyboardForm = $state({
+    enabled: false,
+    device: 'auto',
+    grab: true,
+    backspace: 'del' as 'bs' | 'del',
+    enter: 'cr' as 'cr' | 'crlf' | 'lf',
+    helperPath: '',
+  });
   let writeMasterBusy = $state(false);
   let connectedClients = $derived($serverStatus?.multiClient?.clients ?? []);
   let loading = $state(true);
@@ -117,6 +143,7 @@
   let terminalBaseline = $state('');
   let loggingBaseline = $state('');
   let jevBaseline = $state('');
+  let keyboardBaseline = $state('');
 
   let serialConnected = $derived($serverStatus?.serial.connected ?? false);
   let termConnected = $derived($terminalStatus?.connected ?? false);
@@ -144,6 +171,7 @@
       jevConfigured = settings.jevConfigured;
       jevUsage = settings.jevUsage;
       writeMaster = settings.writeMaster || 'serial';
+      applyKbdSettings(settings);
     } catch {
       /* non-fatal */
     }
@@ -225,6 +253,15 @@
     jevForm.model = (jev.model as string) ?? '';
     jevForm.timeoutMs = String((jev.timeoutMs as number) ?? 10000);
     jevBaseline = JSON.stringify($state.snapshot(jevForm));
+
+    const kb = config.keyboard ?? {};
+    keyboardForm.enabled = kb.enabled ?? false;
+    keyboardForm.device = kb.device ?? 'auto';
+    keyboardForm.grab = kb.grab ?? true;
+    keyboardForm.backspace = kb.backspace ?? 'del';
+    keyboardForm.enter = kb.enter ?? 'cr';
+    keyboardForm.helperPath = kb.helperPath ?? '';
+    keyboardBaseline = JSON.stringify($state.snapshot(keyboardForm));
   }
 
   // ---------- Dirty tracking (structural equality per section) ----------
@@ -236,9 +273,11 @@
 
   const jevDirty = $derived(!!config && JSON.stringify($state.snapshot(jevForm)) !== jevBaseline);
 
-  const anyDirty = $derived(serialDirty || webDirty || terminalDirty || loggingDirty || jevDirty);
+  const keyboardDirty = $derived(!!config && JSON.stringify($state.snapshot(keyboardForm)) !== keyboardBaseline);
+
+  const anyDirty = $derived(serialDirty || webDirty || terminalDirty || loggingDirty || jevDirty || keyboardDirty);
   const dirtyCount = $derived(
-    [serialDirty, webDirty, terminalDirty, loggingDirty, jevDirty].filter(Boolean).length,
+    [serialDirty, webDirty, terminalDirty, loggingDirty, jevDirty, keyboardDirty].filter(Boolean).length,
   );
 
   // ---------- Save (unified sticky bar) ----------
@@ -323,6 +362,19 @@
         if (Number.isFinite(t) && t > 0) patch.timeoutMs = t;
         const r = await api.putJevConfig(patch as any, etag);
         setRestartPending('jev', r.restartRequired);
+        etag = etagFor(r.mtimeMs);
+      }
+      if (keyboardDirty) {
+        const r = await api.putKeyboardConfig({
+          enabled: keyboardForm.enabled,
+          device: keyboardForm.device.trim() || 'auto',
+          grab: keyboardForm.grab,
+          backspace: keyboardForm.backspace,
+          enter: keyboardForm.enter,
+          // Blank = the bundled helper. Only send a path the operator typed.
+          ...(keyboardForm.helperPath.trim() ? { helperPath: keyboardForm.helperPath.trim() } : {}),
+        }, etag);
+        setRestartPending('keyboard', r.restartRequired);
         etag = etagFor(r.mtimeMs);
       }
       if (loggingDirty) {
@@ -613,6 +665,57 @@
     }
   }
 
+  // ---------- USB keyboard → terminal (live half) ----------
+
+  const kbdStatus = $derived($keyboardStatus ?? kbdInitialStatus);
+  const kbdEffectiveEnabled = $derived(kbdLiveEnabled ?? kbdDefaults.enabled);
+  const kbdSupported = $derived(kbdStatus?.supported ?? true);
+
+  function applyKbdSettings(s: {
+    keyboardCaptureEnabled: boolean | null;
+    keyboardCaptureDevice: string | null;
+    keyboardDefaults: { enabled: boolean; device: string };
+    keyboardDevices: KeyboardDevice[];
+    keyboardStatus: KeyboardCaptureStatus | null;
+  }) {
+    kbdLiveEnabled = s.keyboardCaptureEnabled;
+    kbdLiveDevice = s.keyboardCaptureDevice;
+    kbdDefaults = s.keyboardDefaults;
+    kbdDevices = s.keyboardDevices ?? [];
+    kbdInitialStatus = s.keyboardStatus;
+  }
+
+  async function putKbd(patch: { keyboardCaptureEnabled?: boolean | null; keyboardCaptureDevice?: string | null }) {
+    kbdBusy = true;
+    try {
+      const r = await api.putSettings(patch);
+      applyKbdSettings(r);
+      // The socket push usually beats us here; this covers a missed event.
+      if (r.keyboardStatus) keyboardStatus.set(r.keyboardStatus);
+    } catch (err) {
+      showToast(`Failed to update keyboard capture: ${(err as Error).message}`, 'error');
+    } finally {
+      kbdBusy = false;
+    }
+  }
+
+  async function refreshKbdDevices() {
+    try {
+      applyKbdSettings(await api.getSettings());
+    } catch (err) {
+      showToast(`Failed to list keyboards: ${(err as Error).message}`, 'error');
+    }
+  }
+
+  function kbdStateChip(s: KeyboardCaptureStatus | null): { color?: 'green' | 'amber' | 'red'; label: string } {
+    switch (s?.state) {
+      case 'capturing': return { color: 'green', label: s.grabbed ? 'Capturing' : 'Capturing (not grabbed)' };
+      case 'waiting': return { color: 'amber', label: 'Waiting for keyboard' };
+      case 'error': return { color: 'red', label: 'Error' };
+      default: return { label: 'Off' };
+    }
+  }
+
   async function toggleMultiClient() {
     const next = !multiClientServing;
     multiClientBusy = true;
@@ -870,6 +973,164 @@
             onToggle={() => (terminalForm.terminalAutoconnect = !terminalForm.terminalAutoconnect)}
           />
         </div>
+      </section>
+
+      <!-- ============ USB KEYBOARD → TERMINAL ============ -->
+      <!-- Two layers, like Jev: the live controls (DB-backed, apply on change) on
+           top, the install-time defaults (config file, restart-required, save bar)
+           under "Install defaults". -->
+      <section class="cfg-card">
+        <div class="cfg-head">
+          <Icon name="keyboard" size={20} class="cfg-head__icon" />
+          <div class="cfg-title">USB keyboard → terminal</div>
+          {#if kbdSupported}
+            {@const chip = kbdStateChip(kbdStatus)}
+            <Chip color={chip.color} size="sm">{chip.label}</Chip>
+          {:else}
+            <Chip size="sm">Linux only</Chip>
+          {/if}
+        </div>
+        <div class="cfg-desc tight">
+          Type on a keyboard plugged into this server straight into the terminal serial
+          port — no browser needed. Keys are dropped while the terminal port is closed or
+          an XMODEM/replay transfer is running.
+        </div>
+
+        {#if !kbdSupported}
+          <div class="cfg-hint">This server isn't running on Linux, so there is no keyboard to capture.</div>
+        {:else}
+          <div class="cfg-row cfg-row--divided">
+            <div class="cfg-row__main">
+              <div class="cfg-row__titlerow">
+                <span class="cfg-row__title">Capture keyboard</span>
+                <Chip color="green" icon="bolt" size="sm">Live</Chip>
+              </div>
+              <div class="cfg-row__desc">
+                {#if kbdLiveEnabled === null}
+                  Using the install default ({kbdDefaults.enabled ? 'on' : 'off'}).
+                {:else}
+                  Overriding the install default ({kbdDefaults.enabled ? 'on' : 'off'}) —
+                  <button type="button" class="link" disabled={kbdBusy} onclick={() => putKbd({ keyboardCaptureEnabled: null })}>use default</button>.
+                {/if}
+              </div>
+            </div>
+            <Toggle
+              checked={kbdEffectiveEnabled}
+              disabled={kbdBusy}
+              ariaLabel="Capture USB keyboard"
+              onToggle={() => putKbd({ keyboardCaptureEnabled: !kbdEffectiveEnabled })}
+            />
+          </div>
+
+          <div class="cfg-block">
+            {@render fieldLabel('Keyboard', 'Which /dev/input keyboard to read. "Auto" takes the first keyboard found and follows replugs.')}
+            <div class="cfg-inputrow">
+              <Select
+                value={kbdLiveDevice ?? ''}
+                disabled={kbdBusy}
+                onchange={(e) => {
+                  const v = (e.target as HTMLSelectElement).value;
+                  putKbd({ keyboardCaptureDevice: v === '' ? null : v });
+                }}
+              >
+                <option value="">Use install default ({kbdDefaults.device})</option>
+                <option value="auto">Auto — first keyboard found</option>
+                {#each kbdDevices as d}
+                  <option value={d.path}>{d.name}</option>
+                {/each}
+                {#if kbdLiveDevice && kbdLiveDevice !== 'auto' && !kbdDevices.some((d) => d.path === kbdLiveDevice)}
+                  <option value={kbdLiveDevice}>{kbdLiveDevice} (not connected)</option>
+                {/if}
+              </Select>
+              <Button variant="outline" size="sm" icon="refresh" onclick={refreshKbdDevices}>Rescan</Button>
+            </div>
+            {#if kbdDevices.length === 0}
+              <div class="cfg-hint" style="margin-top: 6px;">No keyboards detected under <code>/dev/input/by-id</code>.</div>
+            {/if}
+          </div>
+
+          {#if kbdStatus && kbdStatus.state !== 'disabled'}
+            <div class="cfg-hint">
+              {#if kbdStatus.device}Reading <code>{kbdStatus.device}</code> · {/if}
+              {kbdStatus.keysSent.toLocaleString()} keys sent{#if kbdStatus.keysDropped} · {kbdStatus.keysDropped.toLocaleString()} dropped{/if}
+            </div>
+            {#if kbdStatus.state === 'capturing' && !kbdStatus.grabbed}
+              <div class="cfg-hint" style="margin-top: 6px;">
+                <Icon name="warning" size={14} /> Not grabbed exclusively — keys also reach the Pi's own
+                console. Enable “Exclusive grab” below and make sure <code>python3</code> is installed.
+              </div>
+            {/if}
+            {#if kbdStatus.lastError}
+              <div class="cfg-hint" style="margin-top: 6px;">
+                <Icon name="error" size={14} /> {kbdStatus.lastError}
+                {#if /EACCES|permission/i.test(kbdStatus.lastError)}
+                  — the service user needs to be in the <code>input</code> group.
+                {/if}
+              </div>
+            {/if}
+          {/if}
+        {/if}
+
+        <!-- Install defaults (config file, restart-required) -->
+        <button type="button" class="cfg-disclosure" onclick={() => (kbdAdvancedOpen = !kbdAdvancedOpen)}>
+          <Icon name={kbdAdvancedOpen ? 'expand_less' : 'expand_more'} size={18} />
+          Install defaults
+          <Chip color="amber" icon="restart_alt" size="sm">Restart</Chip>
+        </button>
+        {#if kbdAdvancedOpen}
+          <div class="cfg-row cfg-row--divided">
+            <div class="cfg-row__main">
+              <div class="cfg-row__title">Enabled by default</div>
+              <div class="cfg-row__desc">Used when the live switch above is set to “use default”.</div>
+            </div>
+            <Toggle
+              checked={keyboardForm.enabled}
+              disabled={configStatus?.configReadonly}
+              ariaLabel="Keyboard capture enabled by default"
+              onToggle={() => (keyboardForm.enabled = !keyboardForm.enabled)}
+            />
+          </div>
+          <div class="cfg-row cfg-row--divided">
+            <div class="cfg-row__main">
+              <div class="cfg-row__title">Exclusive grab</div>
+              <div class="cfg-row__desc">
+                Take the keyboard exclusively so the Pi's local console doesn't also receive
+                the keys. Uses the bundled <code>python3</code> helper.
+              </div>
+            </div>
+            <Toggle
+              checked={keyboardForm.grab}
+              disabled={configStatus?.configReadonly}
+              ariaLabel="Exclusive grab"
+              onToggle={() => (keyboardForm.grab = !keyboardForm.grab)}
+            />
+          </div>
+          <div class="cfg-grid-side">
+            <div>
+              {@render fieldLabel('Default keyboard', "'auto' or a /dev/input path.")}
+              <Input bind:value={keyboardForm.device} placeholder="auto" disabled={configStatus?.configReadonly} />
+            </div>
+            <div>
+              {@render fieldLabel('Backspace sends')}
+              <Select bind:value={keyboardForm.backspace} disabled={configStatus?.configReadonly}>
+                <option value="del">DEL (0x7F)</option>
+                <option value="bs">BS (0x08)</option>
+              </Select>
+            </div>
+            <div>
+              {@render fieldLabel('Enter sends')}
+              <Select bind:value={keyboardForm.enter} disabled={configStatus?.configReadonly}>
+                <option value="cr">CR</option>
+                <option value="crlf">CR LF</option>
+                <option value="lf">LF</option>
+              </Select>
+            </div>
+            <div>
+              {@render fieldLabel('Helper path', 'Blank = the bundled bitsby8-kbdgrab.')}
+              <Input bind:value={keyboardForm.helperPath} placeholder="(bundled)" disabled={configStatus?.configReadonly} />
+            </div>
+          </div>
+        {/if}
       </section>
 
       <!-- ============ DISK SERVING ============ -->

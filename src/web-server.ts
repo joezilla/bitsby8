@@ -40,6 +40,7 @@ import { loadSeedCatalog } from './services/catalog-seed';
 import { loadSeedKernelCards } from './services/kernel-cards-seed';
 import { loadSeedPresets } from './services/preset-seed';
 import { INSTANCE_CLIENT_PREFIX, InstanceManager } from './services/instance-manager';
+import { KeyboardCaptureService } from './services/keyboard-capture';
 import { registerSettingsRoutes } from './routes/settings';
 import { registerClientRoutes } from './routes/clients';
 import { ConnectionManager } from './services/connection-manager';
@@ -163,6 +164,8 @@ export class WebServer {
     this.deps.connectionManager = new ConnectionManager(this.deps);
     // Owns virtual Machine Instance lifecycle + consoles (Bitsby8).
     this.deps.instanceManager = new InstanceManager(this.deps);
+    // Physical USB keyboard → terminal serial port (Linux; inert elsewhere).
+    this.deps.keyboardCapture = new KeyboardCaptureService(this.deps);
 
     this.setup();
   }
@@ -367,6 +370,11 @@ export class WebServer {
             intervalHours: uc?.intervalHours ?? 6,
           });
 
+          // Never let a keyboard problem block the web server coming up.
+          this.deps.keyboardCapture?.start().catch((err) => {
+            console.error('Keyboard capture failed to start:', err);
+          });
+
           resolve();
         });
       } catch (error) {
@@ -416,6 +424,9 @@ export class WebServer {
       this.stopReleaseCheck();
       this.stopReleaseCheck = null;
     }
+
+    // Kills the grab helper, which releases the exclusive device grab.
+    this.deps.keyboardCapture?.stop();
 
     this.io.disconnectSockets(true);
 

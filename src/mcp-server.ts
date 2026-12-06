@@ -62,6 +62,7 @@ import { safeResolvePath } from './utils/safe-path';
 import { isDiskMounted } from './utils/drive-status';
 import { getClientMountRegistry } from './client-mount-registry';
 import { getMultiClientSettings, applyMultiClientSettings } from './services/multi-client-settings';
+import { getKeyboardSettings, applyKeyboardSettings } from './services/keyboard-settings';
 import {
   listClients,
   setClientName,
@@ -911,6 +912,44 @@ export function createMcpServer(deps: Dependencies): McpServer {
     async ({ multiClientServing, writeMaster }) => {
       try {
         const result = await applyMultiClientSettings(deps, { multiClientServing, writeMaster });
+        return { content: [{ type: 'text', text: JSON.stringify({ success: true, ...result }, null, 2) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
+      }
+    }
+  );
+
+  // ===========================================================================
+  // USB keyboard capture (physical keyboard on the Pi → terminal serial port).
+  // ===========================================================================
+
+  server.tool(
+    'get_keyboard_capture',
+    'Get USB keyboard capture settings and status: a keyboard plugged into the server (Linux/Raspberry Pi) typing straight into the terminal serial port. Returns the live overrides (keyboardCaptureEnabled/keyboardCaptureDevice, null = inherit the config-file default), the file defaults, detected keyboards, and live status (state, grabbed, keysSent, keysDropped, lastError).',
+    {},
+    async () => {
+      try {
+        return { content: [{ type: 'text', text: JSON.stringify(await getKeyboardSettings(deps), null, 2) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
+      }
+    }
+  );
+
+  server.tool(
+    'set_keyboard_capture',
+    'Turn USB keyboard capture on/off or pick the keyboard, live. Pass null to fall back to the config-file default. Over stdio MCP (a separate process) the change persists but only takes effect when the daemon reconfigures or restarts.',
+    {
+      keyboardCaptureEnabled: z.boolean().nullable().optional().describe('true/false, or null to inherit the config default'),
+      keyboardCaptureDevice: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("'auto', a path under /dev/input/ (e.g. /dev/input/by-id/...-event-kbd), or null to inherit"),
+    },
+    async ({ keyboardCaptureEnabled, keyboardCaptureDevice }) => {
+      try {
+        const result = await applyKeyboardSettings(deps, { keyboardCaptureEnabled, keyboardCaptureDevice });
         return { content: [{ type: 'text', text: JSON.stringify({ success: true, ...result }, null, 2) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };

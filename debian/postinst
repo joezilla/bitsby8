@@ -66,6 +66,12 @@ case "$1" in
             adduser bitsby8 dialout >/dev/null || true
         fi
 
+        # Add bitsby8 user to input group so USB keyboard capture can read
+        # /dev/input/event* (root:input 0660 on Raspberry Pi OS / Debian).
+        if getent group input >/dev/null; then
+            adduser bitsby8 input >/dev/null || true
+        fi
+
         # Ensure runtime directories exist (fresh install, or belt-and-
         # suspenders after a migration) and set ownership/permissions.
         # chown -R re-homes migrated data from the old fdcsds uid to the

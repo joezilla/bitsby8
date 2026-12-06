@@ -122,4 +122,64 @@ describe('settings routes', () => {
     expect(res.status).toBe(200);
     expect(deps.multiClientServing).toBe(false);
   });
+
+  describe('USB keyboard capture (live overrides)', () => {
+    test('GET reports null overrides and the file defaults', async () => {
+      const { app } = buildApp({ runtimeConfig: { keyboard: { enabled: true, device: 'auto' } } });
+      const res = await request(app).get('/api/settings');
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        keyboardCaptureEnabled: null,
+        keyboardCaptureDevice: null,
+        keyboardDefaults: { enabled: true, device: 'auto' },
+      });
+      expect(Array.isArray(res.body.keyboardDevices)).toBe(true);
+    });
+
+    test('PUT stores overrides, reconfigures, and null clears them', async () => {
+      const reconfigure = jest.fn(async () => undefined);
+      const { app } = buildApp({
+        keyboardCapture: { reconfigure, listDevices: () => [], getStatus: () => ({ state: 'capturing' }) },
+      });
+      const on = await request(app)
+        .put('/api/settings')
+        .send({ keyboardCaptureEnabled: true, keyboardCaptureDevice: '/dev/input/by-id/kb-event-kbd' });
+      expect(on.status).toBe(200);
+      expect(on.body).toMatchObject({
+        keyboardCaptureEnabled: true,
+        keyboardCaptureDevice: '/dev/input/by-id/kb-event-kbd',
+        keyboardStatus: { state: 'capturing' },
+      });
+      expect(reconfigure).toHaveBeenCalledTimes(1);
+
+      const off = await request(app)
+        .put('/api/settings')
+        .send({ keyboardCaptureEnabled: null, keyboardCaptureDevice: null });
+      expect(off.body).toMatchObject({ keyboardCaptureEnabled: null, keyboardCaptureDevice: null });
+    });
+
+    test('PUT rejects a device outside /dev/input and applies nothing else', async () => {
+      const { app, deps } = buildApp();
+      const res = await request(app)
+        .put('/api/settings')
+        .send({ jevPostmortem: true, keyboardCaptureDevice: '/etc/passwd' });
+      expect(res.status).toBe(400);
+      expect(await deps.database.getSetting('jevPostmortem')).toBeNull();
+    });
+
+    test('PUT rejects a non-boolean enabled', async () => {
+      const { app } = buildApp();
+      const res = await request(app).put('/api/settings').send({ keyboardCaptureEnabled: 'yes' });
+      expect(res.status).toBe(400);
+    });
+
+    test('a request without keyboard keys does not reconfigure', async () => {
+      const reconfigure = jest.fn(async () => undefined);
+      const { app } = buildApp({
+        keyboardCapture: { reconfigure, listDevices: () => [], getStatus: () => null },
+      });
+      await request(app).put('/api/settings').send({ jevPostmortem: true });
+      expect(reconfigure).not.toHaveBeenCalled();
+    });
+  });
 });

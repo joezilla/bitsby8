@@ -110,6 +110,21 @@ A few setup notes:
 - **Stable port names:** USB port names like `/dev/ttyUSB0` can shuffle across reboots. Run `bitsby8 --show-persistent-paths` to get a stable `/dev/serial/by-id/...` path for your config.
 - **No physical FDC+?** An Altair *simulator* can connect over WebSocket instead of serial — see [docs/WS-FDC-TRANSPORT.md](docs/WS-FDC-TRANSPORT.md).
 
+### Typing on a keyboard plugged into the Pi
+
+On Linux, a USB keyboard attached to the BitsBy8 box can type straight into the **terminal serial port**, so you can use the Altair's console without a browser. To turn it on, go to **Config → USB keyboard → terminal**. The switch and the keyboard choice take effect immediately. The install-time defaults live in the `keyboard` section of the config file:
+
+```json
+"keyboard": { "enabled": false, "device": "auto", "grab": true, "backspace": "del", "enter": "cr" }
+```
+
+- **`device`:** `auto` uses the first `/dev/input/by-id/*-event-kbd` and picks the keyboard up again after you unplug and replug it. You can also give a specific `/dev/input/...` path.
+- **Permissions:** the service user must be in the `input` group. The `.deb` sets this up. For a source install, run `sudo usermod -aG input $USER`.
+- **Exclusive grab (`grab: true`):** a small `python3` helper (`scripts/bitsby8-kbdgrab`) takes the keyboard exclusively, so the Pi's own login console on tty1 doesn't also receive what you type. Without `python3`, or with `grab: false`, capture still works, but the keys also reach tty1.
+- **What it sends:** US layout. Ctrl+letter sends control codes (Ctrl-C is 0x03). The arrow keys send VT100 sequences. Backspace sends DEL or BS and Enter sends CR, CRLF or LF, as configured.
+- **When keys are dropped:** keys typed while the terminal port is closed, or while an XMODEM send or a replay is running, are dropped and counted. They are not sent.
+- **MCP:** the `get_keyboard_capture` and `set_keyboard_capture` tools expose the same live controls.
+
 Generate a starter config any time with `bitsby8 --example-config > .bitsby8.config`, and run `bitsby8 --help` for the full option list.
 
 ---

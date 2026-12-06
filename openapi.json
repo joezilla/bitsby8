@@ -1468,6 +1468,51 @@
                       "type": "boolean",
                       "readOnly": true,
                       "description": "Whether the config-file `jev` section permits outbound calls (enabled + apiKey set). Restart-required; shown so the UI can explain an enabled flag that is still inert."
+                    },
+                    "keyboardCaptureEnabled": {
+                      "type": "boolean",
+                      "nullable": true,
+                      "description": "Live override of the config file's `keyboard.enabled` (USB keyboard → terminal serial port). null = inherit the file default."
+                    },
+                    "keyboardCaptureDevice": {
+                      "type": "string",
+                      "nullable": true,
+                      "description": "Live override of `keyboard.device` — 'auto' or a path under /dev/input/. null = inherit the file default."
+                    },
+                    "keyboardDefaults": {
+                      "type": "object",
+                      "readOnly": true,
+                      "description": "Install-time defaults from the config file's `keyboard` section.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "device": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "keyboardDevices": {
+                      "type": "array",
+                      "readOnly": true,
+                      "description": "Keyboards currently present under /dev/input/by-id.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "keyboardStatus": {
+                      "type": "object",
+                      "nullable": true,
+                      "readOnly": true,
+                      "description": "Live capture status (state disabled|waiting|capturing|error, grabbed, keysSent, keysDropped, lastError). Also pushed over socket.io as `keyboard:status`."
                     }
                   }
                 }
@@ -1495,6 +1540,14 @@
                   },
                   "jevPostmortem": {
                     "type": "boolean"
+                  },
+                  "keyboardCaptureEnabled": {
+                    "type": "boolean",
+                    "nullable": true
+                  },
+                  "keyboardCaptureDevice": {
+                    "type": "string",
+                    "nullable": true
                   }
                 }
               }

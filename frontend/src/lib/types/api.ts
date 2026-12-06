@@ -478,13 +478,52 @@ export interface JevSectionRead {
   apiKey?: undefined;
 }
 
+/** USB keyboard → terminal serial port (Linux). Install-time defaults,
+ *  restart-required; `enabled`/`device` also have live overrides in settings. */
+export interface KeyboardSection {
+  enabled?: boolean;
+  /** 'auto' or a path under /dev/input/. */
+  device?: string;
+  layout?: 'us';
+  grab?: boolean;
+  backspace?: 'bs' | 'del';
+  enter?: 'cr' | 'crlf' | 'lf';
+  helperPath?: string;
+}
+
+export interface KeyboardDevice {
+  name: string;
+  path: string;
+}
+
+export interface KeyboardCaptureStatus {
+  supported: boolean;
+  enabled: boolean;
+  state: 'disabled' | 'waiting' | 'capturing' | 'error';
+  deviceSetting: string;
+  device: string | null;
+  grabbed: boolean;
+  keysSent: number;
+  keysDropped: number;
+  lastError: string | null;
+}
+
+/** The live (DB-backed) half of keyboard capture, as /api/settings returns it. */
+export interface KeyboardSettings {
+  keyboardCaptureEnabled: boolean | null;
+  keyboardCaptureDevice: string | null;
+  keyboardDefaults: { enabled: boolean; device: string };
+  keyboardDevices: KeyboardDevice[];
+  keyboardStatus: KeyboardCaptureStatus | null;
+}
+
 export type ConfigDoc = SerialSection &
   WebSection &
   McpSection &
   DiskServingSection &
   TerminalSection &
   LoggingSection &
-  DataSection & { jev?: JevSectionRead };
+  DataSection & { jev?: JevSectionRead; keyboard?: KeyboardSection };
 
 export interface ConfigStatus {
   // Read-only baseline shipped by the package (e.g. /etc/fdcsds/fdcsds.config.json).

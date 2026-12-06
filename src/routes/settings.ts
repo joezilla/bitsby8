@@ -3,6 +3,11 @@ import { Dependencies } from '../types';
 import { safeErrorMessage } from '../utils/safe-path';
 import { getMultiClientSettings, applyMultiClientSettings } from '../services/multi-client-settings';
 import { getJevSettings, applyJevSettings } from '../services/jev-settings';
+import {
+  getKeyboardSettings,
+  applyKeyboardSettings,
+  validateKeyboardPatch,
+} from '../services/keyboard-settings';
 import { ServiceError } from '../services/service-error';
 
 /**
@@ -48,6 +53,35 @@ export function registerSettingsRoutes(router: Router, deps: Dependencies): void
    *                   type: boolean
    *                   readOnly: true
    *                   description: Whether the config-file `jev` section permits outbound calls (enabled + apiKey set). Restart-required; shown so the UI can explain an enabled flag that is still inert.
+   *                 keyboardCaptureEnabled:
+   *                   type: boolean
+   *                   nullable: true
+   *                   description: Live override of the config file's `keyboard.enabled` (USB keyboard → terminal serial port). null = inherit the file default.
+   *                 keyboardCaptureDevice:
+   *                   type: string
+   *                   nullable: true
+   *                   description: Live override of `keyboard.device` — 'auto' or a path under /dev/input/. null = inherit the file default.
+   *                 keyboardDefaults:
+   *                   type: object
+   *                   readOnly: true
+   *                   description: Install-time defaults from the config file's `keyboard` section.
+   *                   properties:
+   *                     enabled: { type: boolean }
+   *                     device: { type: string }
+   *                 keyboardDevices:
+   *                   type: array
+   *                   readOnly: true
+   *                   description: Keyboards currently present under /dev/input/by-id.
+   *                   items:
+   *                     type: object
+   *                     properties:
+   *                       name: { type: string }
+   *                       path: { type: string }
+   *                 keyboardStatus:
+   *                   type: object
+   *                   nullable: true
+   *                   readOnly: true
+   *                   description: Live capture status (state disabled|waiting|capturing|error, grabbed, keysSent, keysDropped, lastError). Also pushed over socket.io as `keyboard:status`.
    *   put:
    *     tags: [Settings]
    *     summary: Update runtime feature settings
@@ -63,6 +97,12 @@ export function registerSettingsRoutes(router: Router, deps: Dependencies): void
    *                 type: boolean
    *               jevPostmortem:
    *                 type: boolean
+   *               keyboardCaptureEnabled:
+   *                 type: boolean
+   *                 nullable: true
+   *               keyboardCaptureDevice:
+   *                 type: string
+   *                 nullable: true
    *     responses:
    *       200:
    *         description: Updated settings
@@ -71,7 +111,11 @@ export function registerSettingsRoutes(router: Router, deps: Dependencies): void
    */
   router.get('/api/settings', async (_req: Request, res: Response): Promise<void> => {
     try {
-      res.json({ ...(await getMultiClientSettings(deps)), ...(await getJevSettings(deps)) });
+      res.json({
+        ...(await getMultiClientSettings(deps)),
+        ...(await getJevSettings(deps)),
+        ...(await getKeyboardSettings(deps)),
+      });
     } catch (error) {
       res.status(500).json({ error: safeErrorMessage(error) });
     }
@@ -80,9 +124,13 @@ export function registerSettingsRoutes(router: Router, deps: Dependencies): void
   router.put('/api/settings', async (req: Request, res: Response): Promise<void> => {
     try {
       const body = req.body ?? {};
+      // Validate the keyboard half up front so a bad device path can't leave the
+      // other settings applied and the request reported as failed.
+      validateKeyboardPatch(body);
       const result = await applyMultiClientSettings(deps, body);
       const jev = await applyJevSettings(deps, body);
-      res.json({ success: true, ...result, ...jev });
+      const keyboard = await applyKeyboardSettings(deps, body);
+      res.json({ success: true, ...result, ...jev, ...keyboard });
     } catch (error) {
       if (error instanceof ServiceError) {
         res.status(error.statusCode).json({ error: error.message, ...(error.details ?? {}) });

@@ -56,3 +56,35 @@ export async function getJevPostmortem(db: Database): Promise<boolean> {
 export async function setJevPostmortem(db: Database, enabled: boolean): Promise<void> {
   await db.setSetting(JEV_POSTMORTEM_KEY, enabled ? 'true' : 'false');
 }
+
+/** Live override of the config file's `keyboard.enabled` (USB keyboard →
+ *  serial terminal). Unset (null) means "inherit the install-time default". */
+export const KEYBOARD_CAPTURE_ENABLED_KEY = 'keyboardCaptureEnabled';
+
+export async function getKeyboardCaptureEnabled(db: Pick<Database, 'getSetting'>): Promise<boolean | null> {
+  const v = await db.getSetting(KEYBOARD_CAPTURE_ENABLED_KEY);
+  return v === 'true' ? true : v === 'false' ? false : null;
+}
+
+export async function setKeyboardCaptureEnabled(
+  db: Pick<Database, 'setSetting'>,
+  enabled: boolean | null,
+): Promise<void> {
+  await db.setSetting(KEYBOARD_CAPTURE_ENABLED_KEY, enabled === null ? '' : enabled ? 'true' : 'false');
+}
+
+/** Live override of the config file's `keyboard.device` ('auto' or a path under
+ *  /dev/input/). Unset/empty means "inherit the install-time default". */
+export const KEYBOARD_CAPTURE_DEVICE_KEY = 'keyboardCaptureDevice';
+
+export async function getKeyboardCaptureDevice(db: Pick<Database, 'getSetting'>): Promise<string | null> {
+  const v = await db.getSetting(KEYBOARD_CAPTURE_DEVICE_KEY);
+  return v ? v : null;
+}
+
+export async function setKeyboardCaptureDevice(
+  db: Pick<Database, 'setSetting'>,
+  device: string | null,
+): Promise<void> {
+  await db.setSetting(KEYBOARD_CAPTURE_DEVICE_KEY, device ?? '');
+}

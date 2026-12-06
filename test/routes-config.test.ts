@@ -271,6 +271,42 @@ describe('config routes', () => {
     });
   });
 
+  describe('keyboard section (USB keyboard → terminal)', () => {
+    test('persists a nested patch, restart-required', async () => {
+      const filePath = await makeTempOverride({});
+      const { app } = buildApp({ overrideConfigFilePath: filePath });
+      const res = await request(app)
+        .put('/api/config/keyboard')
+        .send({ keyboard: { enabled: true, device: 'auto', backspace: 'bs' } });
+      expect(res.status).toBe(200);
+      expect(res.body.restartRequired).toBe(true);
+      const onDisk = JSON.parse(await fs.readFile(filePath, 'utf-8'));
+      expect(onDisk.keyboard).toEqual({ enabled: true, device: 'auto', backspace: 'bs' });
+    });
+
+    test('a partial patch deep-merges and keeps sibling keys', async () => {
+      const filePath = await makeTempOverride({ keyboard: { enabled: true, device: '/dev/input/event2' } });
+      const { app } = buildApp({ overrideConfigFilePath: filePath });
+      const res = await request(app).put('/api/config/keyboard').send({ keyboard: { grab: false } });
+      expect(res.status).toBe(200);
+      const onDisk = JSON.parse(await fs.readFile(filePath, 'utf-8'));
+      expect(onDisk.keyboard).toEqual({ enabled: true, device: '/dev/input/event2', grab: false });
+    });
+
+    test('rejects a device outside /dev/input', async () => {
+      const filePath = await makeTempOverride({});
+      const { app } = buildApp({ overrideConfigFilePath: filePath });
+      const res = await request(app).put('/api/config/keyboard').send({ keyboard: { device: '/etc/passwd' } });
+      expect(res.status).toBe(400);
+    });
+
+    test('GET /api/config includes the keyboard section', async () => {
+      const { app } = buildApp({ runtimeConfig: { keyboard: { enabled: true, grab: false } } });
+      const res = await request(app).get('/api/config');
+      expect(res.body.keyboard).toEqual({ enabled: true, grab: false });
+    });
+  });
+
   describe('jev section (advisory AI)', () => {
     test('accepts a jev patch and persists it, restart-required', async () => {
       const filePath = await makeTempOverride({});

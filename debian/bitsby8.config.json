@@ -14,5 +14,12 @@
   "webHost": "0.0.0.0",
   "terminalPort": "/dev/ttyUSB1",
   "terminalBaud": 9600,
-  "terminalAutoconnect": false
+  "terminalAutoconnect": false,
+  "keyboard": {
+    "enabled": false,
+    "device": "auto",
+    "grab": true,
+    "backspace": "del",
+    "enter": "cr"
+  }
 }

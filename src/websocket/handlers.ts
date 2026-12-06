@@ -26,6 +26,7 @@ export function setupWebSocket(io: SocketIOServer, deps: Dependencies): void {
     // Send initial status
     socket.emit('status', getStatus(deps));
     socket.emit('terminal:status', getTerminalStatus(deps));
+    if (deps.keyboardCapture) socket.emit('keyboard:status', deps.keyboardCapture.getStatus());
 
     // Per-socket subscriptions to virtual instance consoles (Bitsby8).
     const consoleUnsubs = new Map<string, () => void>();

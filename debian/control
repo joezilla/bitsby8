@@ -18,6 +18,7 @@ Architecture: all
 Depends: ${misc:Depends},
          nodejs (>= 18.0.0),
          adduser
+Recommends: python3
 # Package rename: bitsby8 supersedes fdcsds. Conflicts+Replaces make apt
 # remove the old package and take over its files; Provides keeps any local
 # operator scripts that still reference `fdcsds` satisfiable.
