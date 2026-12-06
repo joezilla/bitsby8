@@ -15,8 +15,21 @@
   import LabelStrip from '$lib/components/shared/LabelStrip.svelte';
   import EmptyState from '$lib/components/shared/EmptyState.svelte';
   import Modal from '$lib/components/shared/Modal.svelte';
+  import CompatBadge from '$lib/components/disks/CompatBadge.svelte';
+  import TagInput from '$lib/components/disks/TagInput.svelte';
+  import DiskRequirementsEditor from '$lib/components/disks/DiskRequirementsEditor.svelte';
+  import ImportArchiveModal from '$lib/components/disks/ImportArchiveModal.svelte';
   import { route, setParams } from '$lib/stores/route';
-  import type { DiskImageInfo, CpmFileInfo, SnapshotInfo, ReadonlyWritePolicy } from '$lib/types/api';
+  import type {
+    DiskImageInfo,
+    CpmFileInfo,
+    SnapshotInfo,
+    ReadonlyWritePolicy,
+    DiskRequirements,
+    DiskRun,
+    CardDefinition,
+    MachineProfile,
+  } from '$lib/types/api';
 
   interface Props {
     onNavigate?: (page: 'drives') => void;
@@ -60,15 +73,56 @@
     // focusName a dependency of the effect that writes it.
     setTimeout(() => { if (focusName === want) focusName = null; }, 2800);
   });
-  let filteredImages = $derived(
-    searchQuery
-      ? images.filter(
-          (i) =>
-            i.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            (i.description ?? '').toLowerCase().includes(searchQuery.toLowerCase())
-        )
-      : images
-  );
+  let filteredImages = $derived.by(() => {
+    const q = searchQuery.toLowerCase();
+    if (!q) return images;
+    return images.filter(
+      (i) =>
+        i.name.toLowerCase().includes(q) ||
+        (i.description ?? '').toLowerCase().includes(q) ||
+        (i.tags ?? []).some((t) => t.toLowerCase().includes(q))
+    );
+  });
+
+  // Library filters: tags (all must match) and a compatibility check against
+  // a machine profile. Both are evaluated server-side.
+  let allTags = $state<{ tag: string; count: number }[]>([]);
+  let activeTags = $state<string[]>([]);
+  let profiles = $state<MachineProfile[]>([]);
+  let compatProfile = $state('');
+  let hideIncompatible = $state(false);
+  let hasLibraryFilter = $derived(activeTags.length > 0 || !!compatProfile);
+
+  function toggleTagFilter(tag: string) {
+    const lower = tag.toLowerCase();
+    activeTags = activeTags.some((t) => t.toLowerCase() === lower)
+      ? activeTags.filter((t) => t.toLowerCase() !== lower)
+      : [...activeTags, tag];
+    loadImages();
+  }
+  function clearLibraryFilters() {
+    activeTags = [];
+    compatProfile = '';
+    hideIncompatible = false;
+    loadImages();
+  }
+  async function loadTags() {
+    try {
+      allTags = (await api.listDiskTags()).tags;
+      // Drop filters for tags that no longer exist.
+      const known = new Set(allTags.map((t) => t.tag.toLowerCase()));
+      activeTags = activeTags.filter((t) => known.has(t.toLowerCase()));
+    } catch {
+      allTags = [];
+    }
+  }
+  async function loadProfiles() {
+    try {
+      profiles = (await api.listProfiles()).profiles;
+    } catch {
+      profiles = [];
+    }
+  }
   let uploading = $state(false);
   let dragOver = $state(false);
   let editingNotes = $state<DiskImageInfo | null>(null);
@@ -77,6 +131,18 @@
   let editNotesText = $state('');
   let editPolicy = $state<ReadonlyWritePolicy>('inherit');
   let savingEdit = $state(false);
+  type EditTab = 'general' | 'tags' | 'hardware' | 'history';
+  let editTab = $state<EditTab>('general');
+  let editTags = $state<string[]>([]);
+  const EMPTY_REQ: DiskRequirements = { cards: [] };
+  let editReq = $state<DiskRequirements>({ cards: [] });
+  let editHadReq = $state(false);
+  let editRuns = $state<DiskRun[]>([]);
+  let editMetaLoading = $state(false);
+  let catalog = $state<CardDefinition[]>([]);
+  let draftProfile = $state('');
+  let drafting = $state(false);
+  const reqIsEmpty = (r: DiskRequirements) => !r.cpuKind && !r.minRamKB && r.cards.length === 0;
   let showCreateDialog = $state(false);
   let newDiskName = $state('');
   let newDiskFormat = $state('8inch');
@@ -95,6 +161,40 @@
   );
 
   let fileInputRef = $state<HTMLInputElement | null>(null);
+
+  // Archive export/import (zip of images + metadata manifest).
+  let selected = $state<Set<string>>(new Set());
+  let importFile = $state<File | null>(null);
+  let importInputRef = $state<HTMLInputElement | null>(null);
+  const allFilteredSelected = $derived(
+    filteredImages.length > 0 && filteredImages.every((i) => selected.has(i.name)),
+  );
+
+  function toggleSelected(name: string) {
+    const next = new Set(selected);
+    if (next.has(name)) next.delete(name);
+    else next.add(name);
+    selected = next;
+  }
+  function toggleSelectAll() {
+    selected = allFilteredSelected ? new Set() : new Set(filteredImages.map((i) => i.name));
+  }
+  /** Download a zip of these images with their metadata. */
+  function exportImages(names: string[]) {
+    if (!names.length) return;
+    const a = document.createElement('a');
+    a.href = api.exportImagesUrl(names);
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+  function handleImportPick(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const f = input.files?.[0];
+    input.value = '';
+    if (f) importFile = f;
+  }
 
   // CP/M files browser
   type CpmInfoResp = Awaited<ReturnType<typeof api.getCpmInfo>>;
@@ -117,8 +217,15 @@
   async function loadImages() {
     try {
       loading = true;
-      const result = await api.listImagesDetailed();
+      const result = await api.listImagesDetailed({
+        tags: activeTags,
+        compatibleWith: compatProfile || undefined,
+        hideIncompatible: !!compatProfile && hideIncompatible,
+      });
       images = result.images;
+      // Drop selections for images that are gone (deleted, renamed, filtered out server-side).
+      const present = new Set(images.map((i) => i.name));
+      if ([...selected].some((n) => !present.has(n))) selected = new Set([...selected].filter((n) => present.has(n)));
     } catch (err: any) {
       showToast(`Failed to load disk images: ${err.message}`, 'error');
     } finally {
@@ -130,7 +237,7 @@
     try {
       await api.cloneImage(filename);
       showToast(`Cloned ${filename}`, 'success');
-      await loadImages();
+      await Promise.all([loadImages(), loadTags()]);
     } catch (err: any) {
       showToast(`Clone failed: ${err.message}`, 'error');
     }
@@ -141,7 +248,7 @@
     try {
       await api.deleteImage(filename);
       showToast(`Deleted ${filename}`, 'success');
-      await loadImages();
+      await Promise.all([loadImages(), loadTags()]);
     } catch (err: any) {
       showToast(`Delete failed: ${err.message}`, 'error');
     }
@@ -248,8 +355,14 @@
   async function handleDrop(event: DragEvent) {
     event.preventDefault();
     dragOver = false;
-    const files = event.dataTransfer?.files;
-    if (!files || files.length === 0) return;
+    const dropped = event.dataTransfer?.files;
+    if (!dropped || dropped.length === 0) return;
+    // A dropped .zip is an archive to import (with metadata); the rest are images.
+    const all = Array.from(dropped);
+    const zip = all.find((f) => /\.zip$/i.test(f.name));
+    if (zip) importFile = zip;
+    const files = all.filter((f) => !/\.zip$/i.test(f.name));
+    if (files.length === 0) return;
     uploading = true;
     try {
       for (const file of files) {
@@ -291,11 +404,17 @@
       }
       await api.updateImageNotes(resolvedName, editDescription, editNotesText);
       await api.setDiskPolicy(resolvedName, editPolicy);
+      await api.setDiskTags(resolvedName, editTags);
+      if (!reqIsEmpty(editReq)) {
+        await api.setDiskRequirements(resolvedName, editReq);
+      } else if (editHadReq) {
+        await api.clearDiskRequirements(resolvedName);
+      }
       if (newName === oldName) {
-        showToast(`Notes updated for ${resolvedName}`, 'success');
+        showToast(`Saved ${resolvedName}`, 'success');
       }
       editingNotes = null;
-      await loadImages();
+      await Promise.all([loadImages(), loadTags()]);
     } catch (err: any) {
       showToast(`Save failed: ${err.message}`, 'error');
     } finally {
@@ -303,18 +422,57 @@
     }
   }
 
-  async function openEditNotes(image: DiskImageInfo) {
+  async function openEditNotes(image: DiskImageInfo, tab: EditTab = 'general') {
     editingNotes = image;
+    editTab = tab;
     editFilename = image.name;
     editDescription = image.description ?? '';
     editNotesText = image.notes ?? '';
     editPolicy = 'inherit';
-    try {
-      const res = await api.getDiskPolicy(image.name);
-      editPolicy = res.onReadonlyWrite;
-    } catch {
-      editPolicy = 'inherit';
+    editTags = [...(image.tags ?? [])];
+    editReq = { ...EMPTY_REQ };
+    editHadReq = false;
+    editRuns = [];
+    draftProfile = '';
+    editMetaLoading = true;
+    const [policy, meta] = await Promise.allSettled([
+      api.getDiskPolicy(image.name),
+      api.getDiskMetadata(image.name),
+      catalog.length ? Promise.resolve() : api.browseCatalog().then((c) => { catalog = c.cards; }),
+      profiles.length ? Promise.resolve() : loadProfiles(),
+    ]);
+    editPolicy = policy.status === 'fulfilled' ? policy.value.onReadonlyWrite : 'inherit';
+    if (meta.status === 'fulfilled') {
+      editTags = meta.value.tags;
+      editReq = meta.value.requirements ?? { ...EMPTY_REQ };
+      editHadReq = !!meta.value.requirements;
+      editRuns = meta.value.runs;
+    } else {
+      showToast(`Could not load metadata: ${meta.reason?.message ?? meta.reason}`, 'error');
     }
+    editMetaLoading = false;
+  }
+
+  /** Replace the requirements in the editor with a draft built from hardware
+   *  (a past run or a profile). Not saved until the operator presses Save. */
+  async function draftRequirements(from: { runId: number } | { profileRef: string }) {
+    if (!editingNotes) return;
+    drafting = true;
+    try {
+      const { requirements } = await api.draftDiskRequirements(editingNotes.name, from);
+      editReq = requirements;
+      editTab = 'hardware';
+      showToast('Draft loaded. Prune it, then Save.', 'info');
+    } catch (err: any) {
+      showToast(`Draft failed: ${err.message}`, 'error');
+    } finally {
+      drafting = false;
+    }
+  }
+
+  function formatIso(iso: string): string {
+    const d = new Date(iso);
+    return isNaN(d.getTime()) ? iso : d.toLocaleString();
   }
 
   async function createBlankDisk() {
@@ -485,6 +643,8 @@
 
   onMount(() => {
     loadImages();
+    loadTags();
+    loadProfiles();
     try { showMigrationHint = localStorage.getItem('fdc.disksMigrationSeen') !== '1'; } catch { /* private mode */ }
   });
 </script>
@@ -494,7 +654,15 @@
   <Button variant="ghost" icon="upload" disabled={uploading} onclick={() => fileInputRef?.click()}>
     {uploading ? 'Uploading…' : 'Upload'}
   </Button>
+  <Button variant="ghost" icon="unarchive" onclick={() => importInputRef?.click()}>Import zip</Button>
   <Button variant="filled" icon="add" onclick={() => (showCreateDialog = !showCreateDialog)}>New disk</Button>
+  <input
+    type="file"
+    accept=".zip"
+    style="display: none;"
+    bind:this={importInputRef}
+    onchange={handleImportPick}
+  />
   <input
     type="file"
     accept=".img,.dsk,.cpm,.raw,.IMD,.imd"
@@ -508,7 +676,7 @@
 <PageHeader
   eyebrow="Operate · Disk Library"
   title="Disk Library"
-  subtitle="Your disk images — the files themselves. Create, upload, snapshot, edit CP/M contents. To mount a disk into the machine, head to Drive Bays. Drag .img / .dsk files here to upload."
+  subtitle="Your disk images — the files themselves. Create, upload, snapshot, edit CP/M contents. To mount a disk into the machine, head to Drive Bays. Drag .img / .dsk files here to upload, or a .zip export to import images with their metadata."
   actions={headerActions}
 />
 
@@ -587,6 +755,45 @@
         </div>
       </div>
 
+      <div class="lib-filters">
+        {#if allTags.length}
+          <div class="tag-filters" role="group" aria-label="Filter by tag">
+            {#each allTags as t (t.tag)}
+              {@const on = activeTags.some((a) => a.toLowerCase() === t.tag.toLowerCase())}
+              <button
+                type="button"
+                class="filter-chip"
+                class:active={on}
+                aria-pressed={on}
+                onclick={() => toggleTagFilter(t.tag)}
+              >
+                {t.tag}<span class="count">{t.count}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+        <div class="compat-filter">
+          <label class="fdc-label-strip" for="compat-profile">Check against</label>
+          <div class="grow-select">
+            <Select id="compat-profile" bind:value={compatProfile} onchange={() => loadImages()}>
+              <option value="">No profile</option>
+              {#each profiles as p (p.id)}
+                <option value={p.id}>{p.name} · v{p.version}</option>
+              {/each}
+            </Select>
+          </div>
+          {#if compatProfile}
+            <label class="hide-incompat">
+              <input type="checkbox" bind:checked={hideIncompatible} onchange={() => loadImages()} />
+              Hide incompatible
+            </label>
+          {/if}
+          {#if hasLibraryFilter}
+            <Button variant="ghost" size="sm" icon="filter_alt_off" onclick={clearLibraryFilters}>Clear</Button>
+          {/if}
+        </div>
+      </div>
+
       {#if dragOver}
         <div
           style="
@@ -607,22 +814,49 @@
         <EmptyState loading compact>Loading disk images…</EmptyState>
       {:else if filteredImages.length === 0}
         <EmptyState icon="save" compact>
-          {searchQuery ? 'No images match your filter.' : 'No disk images found. Upload or create one to get started.'}
+          {searchQuery || hasLibraryFilter ? 'No images match your filter.' : 'No disk images found. Upload or create one to get started.'}
         </EmptyState>
       {:else}
+        {#if selected.size > 0}
+          <div class="select-bar" role="region" aria-label="Selected images">
+            <span>{selected.size} selected</span>
+            <Button variant="tonal" size="sm" icon="archive" onclick={() => exportImages([...selected])}>Export zip</Button>
+            <Button variant="ghost" size="sm" onclick={() => (selected = new Set())}>Clear selection</Button>
+          </div>
+        {/if}
         <div style="overflow-x: auto;">
           <table style="width: 100%; border-collapse: collapse;">
             <thead>
               <tr style="border-bottom: 1px solid var(--border-1);">
+                <th style="width: 1%; padding: 8px 4px 8px 8px;">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all shown images"
+                    checked={allFilteredSelected}
+                    indeterminate={selected.size > 0 && !allFilteredSelected}
+                    onchange={toggleSelectAll}
+                  />
+                </th>
                 <th class="fdc-label-strip" style="text-align: left; padding: 8px;">Name</th>
                 <th class="fdc-label-strip" style="text-align: right; padding: 8px;">Size</th>
                 <th class="fdc-label-strip hidden md:table-cell" style="text-align: left; padding: 8px;">Description</th>
+                {#if compatProfile}
+                  <th class="fdc-label-strip" style="text-align: left; padding: 8px;">Fit</th>
+                {/if}
                 <th class="fdc-label-strip" style="text-align: right; padding: 8px;">Actions</th>
               </tr>
             </thead>
             <tbody>
               {#each filteredImages as img (img.name)}
                 <tr style="border-bottom: 1px solid var(--border-1); transition: background var(--dur-medium) var(--ease-standard); {img.name === focusName ? 'background: var(--accent-bg);' : ''}">
+                  <td style="padding: 8px 4px 8px 8px; vertical-align: top;">
+                    <input
+                      type="checkbox"
+                      aria-label="Select {img.name}"
+                      checked={selected.has(img.name)}
+                      onchange={() => toggleSelected(img.name)}
+                    />
+                  </td>
                   <td class="fdc-mono" style="padding: 8px; font-size: 12px; color: var(--fg-1);">
                     <span
                       style="display: inline-block; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom;"
@@ -630,6 +864,18 @@
                     >
                       {img.name}
                     </span>
+                    {#if (img.tags?.length ?? 0) > 0 || img.hasRequirements}
+                      <div class="row-tags">
+                        {#if img.hasRequirements}
+                          <button type="button" class="hw-mark" title="Hardware requirements recorded" onclick={() => openEditNotes(img, 'hardware')}>
+                            <Icon name="memory" size={14} />
+                          </button>
+                        {/if}
+                        {#each img.tags ?? [] as tag (tag)}
+                          <button type="button" class="row-tag" title="Filter by {tag}" onclick={() => toggleTagFilter(tag)}>{tag}</button>
+                        {/each}
+                      </div>
+                    {/if}
                   </td>
                   <td class="fdc-mono" style="padding: 8px; text-align: right; color: var(--fg-2); font-size: 11px; white-space: nowrap;">
                     {formatSize(img.size)}
@@ -642,12 +888,23 @@
                       {img.description || '—'}
                     </span>
                   </td>
+                  {#if compatProfile}
+                    <td style="padding: 8px; white-space: nowrap;">
+                      {#if img.compat}
+                        <CompatBadge compat={img.compat} />
+                      {/if}
+                      {#if img.ranWithThisProfile}
+                        <span class="ran-mark" title="Has run with this profile before"><Icon name="history" size={14} /></span>
+                      {/if}
+                    </td>
+                  {/if}
                   <td style="padding: 8px; text-align: right;">
                     <div style="display: inline-flex; align-items: center; gap: 4px;">
                       <IconButton icon="folder_open" size={16} title="Browse CP/M files (experimental)" onclick={() => openCpmBrowser(img)} />
                       <IconButton icon="history" size={18} title="Snapshots" onclick={() => openSnapshots(img)} />
                       <IconButton icon="content_copy" size={16} title="Clone image" onclick={() => cloneDisk(img.name)} />
-                      <IconButton icon="edit_note" size={18} title="Edit notes" onclick={() => openEditNotes(img)} />
+                      <IconButton icon="archive" size={16} title="Export with metadata (.zip)" onclick={() => exportImages([img.name])} />
+                      <IconButton icon="edit_note" size={18} title="Edit details, tags & hardware" onclick={() => openEditNotes(img)} />
                       <IconButton icon="delete" size={16} title="Delete image" onclick={() => deleteDisk(img.name)} />
                     </div>
                   </td>
@@ -664,35 +921,146 @@
   </Card>
 </div>
 
+{#if importFile}
+  <ImportArchiveModal
+    file={importFile}
+    onClose={() => (importFile = null)}
+    onImported={() => { loadImages(); loadTags(); }}
+  />
+{/if}
+
 <!-- Edit notes modal -->
 {#if editingNotes}
-  <Modal title="Edit · {editingNotes.name}" icon="edit" size="lg" busy={savingEdit} onClose={() => (editingNotes = null)}>
-    <div>
-      <label class="fdc-label-strip" for="edit-filename" style="display: block; margin-bottom: 4px;">Filename</label>
-      <Input id="edit-filename" placeholder="disk.dsk" bind:value={editFilename} />
-      <div class="fdc-label-strip" style="margin-top: 4px; text-transform: none; letter-spacing: 0; color: var(--fg-3);">
-        Renames the file on disk. Fails if the image is mounted on a drive.
+  <Modal title="Edit · {editingNotes.name}" icon="edit" size="xl" busy={savingEdit} onClose={() => (editingNotes = null)}>
+    <div class="edit-tabs" role="tablist" aria-label="Disk image details">
+      {#each [['general', 'General'], ['tags', 'Tags'], ['hardware', 'Hardware'], ['history', 'History']] as [key, label] (key)}
+        <button
+          type="button"
+          role="tab"
+          class="edit-tab"
+          class:active={editTab === key}
+          aria-selected={editTab === key}
+          onclick={() => (editTab = key as EditTab)}
+        >
+          {label}
+          {#if key === 'tags' && editTags.length}<span class="count">{editTags.length}</span>{/if}
+          {#if key === 'hardware' && !reqIsEmpty(editReq)}<span class="count">{editReq.cards.length + (editReq.cpuKind ? 1 : 0) + (editReq.minRamKB ? 1 : 0)}</span>{/if}
+          {#if key === 'history' && editRuns.length}<span class="count">{editRuns.length}</span>{/if}
+        </button>
+      {/each}
+    </div>
+
+    {#if editTab === 'general'}
+      <div>
+        <label class="fdc-label-strip" for="edit-filename" style="display: block; margin-bottom: 4px;">Filename</label>
+        <Input id="edit-filename" placeholder="disk.dsk" bind:value={editFilename} />
+        <div class="fdc-label-strip" style="margin-top: 4px; text-transform: none; letter-spacing: 0; color: var(--fg-3);">
+          Renames the file on disk. Fails if the image is mounted on a drive.
+        </div>
       </div>
-    </div>
-    <div>
-      <label class="fdc-label-strip" for="edit-desc" style="display: block; margin-bottom: 4px;">Description</label>
-      <Input id="edit-desc" placeholder="Short description…" bind:value={editDescription} />
-    </div>
-    <div>
-      <label class="fdc-label-strip" for="edit-notes" style="display: block; margin-bottom: 4px;">Notes</label>
-      <TextArea id="edit-notes" rows={4} placeholder="Additional notes…" bind:value={editNotesText} />
-    </div>
-    <div>
-      <label class="fdc-label-strip" for="edit-policy" style="display: block; margin-bottom: 4px;">On write to read-only</label>
-      <Select id="edit-policy" bind:value={editPolicy}>
-        <option value="inherit">Inherit (use global default)</option>
-        <option value="error">Error — refuse writes (write-protect)</option>
-        <option value="transient">Transient — copy-on-write, changes discarded on unmount</option>
-      </Select>
-      <div class="fdc-label-strip" style="margin-top: 4px; text-transform: none; letter-spacing: 0; color: var(--fg-3);">
-        "Transient" lets the guest write to a throwaway copy while this image stays pristine.
+      <div>
+        <label class="fdc-label-strip" for="edit-desc" style="display: block; margin-bottom: 4px;">Description</label>
+        <Input id="edit-desc" placeholder="Short description…" bind:value={editDescription} />
       </div>
-    </div>
+      <div>
+        <label class="fdc-label-strip" for="edit-notes" style="display: block; margin-bottom: 4px;">Notes</label>
+        <TextArea id="edit-notes" rows={4} placeholder="Additional notes…" bind:value={editNotesText} />
+      </div>
+      <div>
+        <label class="fdc-label-strip" for="edit-policy" style="display: block; margin-bottom: 4px;">On write to read-only</label>
+        <Select id="edit-policy" bind:value={editPolicy}>
+          <option value="inherit">Inherit (use global default)</option>
+          <option value="error">Error — refuse writes (write-protect)</option>
+          <option value="transient">Transient — copy-on-write, changes discarded on unmount</option>
+        </Select>
+        <div class="fdc-label-strip" style="margin-top: 4px; text-transform: none; letter-spacing: 0; color: var(--fg-3);">
+          "Transient" lets the guest write to a throwaway copy while this image stays pristine.
+        </div>
+      </div>
+    {:else if editTab === 'tags'}
+      <div>
+        <label class="fdc-label-strip" for="edit-tags" style="display: block; margin-bottom: 4px;">Tags</label>
+        <TagInput id="edit-tags" tags={editTags} suggestions={allTags.map((t) => t.tag)} onchange={(t) => (editTags = t)} />
+        <div class="fdc-label-strip" style="margin-top: 4px; text-transform: none; letter-spacing: 0; color: var(--fg-3);">
+          Free-form labels for organizing and filtering the library: OS, purpose, source. Press Enter or comma to add.
+        </div>
+      </div>
+    {:else if editTab === 'hardware'}
+      <div class="fdc-label-strip" style="text-transform: none; letter-spacing: 0; color: var(--fg-3);">
+        What this image needs to boot. Disk images usually have their I/O configuration built in, so pin the
+        config values the BIOS depends on (e.g. the serial card's port). The Disks list and the profile disk
+        picker use this to show which machines can run the image.
+      </div>
+      {#if editMetaLoading}
+        <EmptyState loading compact>Loading…</EmptyState>
+      {:else}
+        <div class="draft-row">
+          <div class="grow-select">
+            <Select id="draft-profile" bind:value={draftProfile}>
+              <option value="">Draft from a profile…</option>
+              {#each profiles as p (p.id)}
+                <option value={p.id}>{p.name} · v{p.version}</option>
+              {/each}
+            </Select>
+          </div>
+          <Button
+            variant="tonal"
+            size="sm"
+            icon="auto_fix_high"
+            disabled={!draftProfile || drafting}
+            onclick={() => draftRequirements({ profileRef: draftProfile })}
+          >
+            {drafting ? 'Drafting…' : 'Draft'}
+          </Button>
+          {#if !reqIsEmpty(editReq)}
+            <Button variant="ghost" size="sm" icon="clear_all" onclick={() => (editReq = { cards: [] })}>Clear all</Button>
+          {/if}
+        </div>
+        <DiskRequirementsEditor value={editReq} {catalog} onchange={(r) => (editReq = r)} />
+      {/if}
+    {:else if editTab === 'history'}
+      {#if editMetaLoading}
+        <EmptyState loading compact>Loading…</EmptyState>
+      {:else if editRuns.length === 0}
+        <EmptyState icon="history" compact>
+          This image hasn't been started in a virtual machine yet. Each launch with it mounted is recorded here.
+        </EmptyState>
+      {:else}
+        <div class="fdc-label-strip" style="text-transform: none; letter-spacing: 0; color: var(--fg-3);">
+          Machines this image ran in, newest first. Outcomes are advisory session postmortems, not verified facts.
+        </div>
+        <ul class="runs">
+          {#each editRuns as run (run.id)}
+            <li class="run">
+              <div class="run-main">
+                <span class="fdc-mono run-profile">{run.profileRef}</span>
+                <span class="run-meta">drive {run.drive}{run.readonly ? ' · RO' : ''} · {formatIso(run.startedAt)}</span>
+              </div>
+              {#if run.postmortem?.outcome}
+                <Chip
+                  size="sm"
+                  color={run.postmortem.outcome === 'booted_cleanly' || run.postmortem.outcome === 'operator_aborted' ? 'green' : run.postmortem.outcome === 'unclear' ? undefined : 'amber'}
+                  title="Advisory judgment (Jev postmortem){run.postmortem.confidence != null ? ` · ${Math.round(run.postmortem.confidence * 100)}% confident` : ''}"
+                >
+                  {run.postmortem.outcome.replace(/_/g, ' ')}{run.postmortem.confidence != null ? ` · ${Math.round(run.postmortem.confidence * 100)}%` : ''}
+                </Chip>
+              {/if}
+              {#if run.profileRef !== 'inline'}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="auto_fix_high"
+                  disabled={drafting}
+                  onclick={() => draftRequirements({ runId: run.id })}
+                >
+                  Use as requirements
+                </Button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    {/if}
     {#snippet footer()}
       <Button variant="ghost" disabled={savingEdit} onclick={() => (editingNotes = null)}>Cancel</Button>
       <Button variant="filled" icon="check" disabled={savingEdit} onclick={saveEdit}>
@@ -986,3 +1354,201 @@
     </div>
   </div>
 {/if}
+
+<style>
+  .select-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+    padding: 6px 10px;
+    border-radius: var(--radius-md);
+    background: var(--accent-bg);
+    color: var(--accent);
+    font: var(--text-body-sm);
+    font-weight: 600;
+  }
+  .select-bar > span {
+    margin-right: auto;
+  }
+  .lib-filters {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .tag-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 0 var(--space-3);
+    background: var(--surface);
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-full);
+    color: var(--fg-2);
+    font: var(--text-label);
+    cursor: pointer;
+  }
+  .filter-chip:hover {
+    border-color: var(--border-3);
+    color: var(--fg-1);
+  }
+  /* Active = fill + check glyph + weight, never color alone. */
+  .filter-chip.active {
+    background: var(--accent-bg);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .filter-chip.active::before {
+    content: 'check';
+    font-family: 'Material Symbols Rounded';
+    font-size: 16px;
+    line-height: 1;
+  }
+  .count {
+    font-family: var(--font-data);
+    font-size: 10px;
+    color: var(--fg-3);
+  }
+  .compat-filter {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .hide-incompat {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--fg-2);
+    font: var(--text-body-sm);
+    cursor: pointer;
+  }
+  .row-tags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
+  }
+  .row-tag {
+    padding: 1px 8px;
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-full);
+    background: transparent;
+    color: var(--fg-2);
+    font: var(--text-label);
+    font-size: 10px;
+    cursor: pointer;
+  }
+  .row-tag:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .hw-mark,
+  .ran-mark {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px;
+    border: none;
+    background: transparent;
+    color: var(--info);
+    cursor: pointer;
+    vertical-align: middle;
+  }
+  .ran-mark {
+    cursor: default;
+    color: var(--fg-3);
+    margin-left: 4px;
+  }
+  /* Pinned to the top of the scrolling modal body so the tabs stay reachable
+     in a long requirements list. Negative offsets cancel the body padding. */
+  .edit-tabs {
+    position: sticky;
+    top: calc(-1 * var(--space-4));
+    /* The modal body is a flex column; overflow-x would otherwise let it squash this bar. */
+    flex-shrink: 0;
+    z-index: 2;
+    margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0;
+    padding: var(--space-2) var(--space-4) 0;
+    display: flex;
+    gap: 2px;
+    border-bottom: 1px solid var(--border-1);
+    background: var(--surface-raised);
+    overflow-x: auto;
+  }
+  .grow-select {
+    flex: 1;
+    min-width: min(14rem, 100%);
+    max-width: 26rem;
+  }
+  .edit-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--fg-2);
+    font: var(--text-label);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .edit-tab:hover {
+    color: var(--fg-1);
+  }
+  .edit-tab.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+    font-weight: 600;
+  }
+  .draft-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .runs {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius-md);
+  }
+  .run {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-1);
+  }
+  .run:last-child {
+    border-bottom: none;
+  }
+  .run-main {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 10rem;
+  }
+  .run-profile {
+    font-size: 12px;
+    color: var(--fg-1);
+  }
+  .run-meta {
+    font: var(--text-body-sm);
+    color: var(--fg-3);
+  }
+</style>

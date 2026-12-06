@@ -20,6 +20,8 @@ import {
   readInstanceFrontPanel,
   instanceFrontPanelAction,
   analyzeInstanceSession,
+  getInstanceHardware,
+  tagDisksFromInstance,
 } from '../services/instance-service';
 import {
   snapshotInstance,
@@ -191,6 +193,132 @@ export function registerInstanceRoutes(router: Router, deps: Dependencies): void
    *     responses:
    *       200: { description: Destroyed }
    */
+  /**
+   * @openapi
+   * /api/instances/{id}/hardware:
+   *   get:
+   *     tags: [Instances]
+   *     summary: A machine's hardware, for quick-tagging its disks
+   *     description: CPU, contiguous RAM, and every card with its effective config and the keys worth pinning (ports/addresses), plus the disks currently mounted. Feeds the "tag disks with this hardware" action.
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema: { type: string }
+   *     responses:
+   *       200:
+   *         description: Hardware and mounted disks
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 instanceId: { type: string }
+   *                 profileRef: { type: string }
+   *                 hardware:
+   *                   type: object
+   *                   properties:
+   *                     cpuKind: { type: string }
+   *                     ramKB: { type: integer }
+   *                     cards:
+   *                       type: array
+   *                       items:
+   *                         type: object
+   *                         properties:
+   *                           id: { type: string }
+   *                           name: { type: string }
+   *                           type: { type: string }
+   *                           config: { type: object, additionalProperties: true }
+   *                           suggestedPins: { type: array, items: { type: string } }
+   *                           structural: { type: boolean, description: Memory/CPU board — covered by ramKB / cpuKind }
+   *                 disks:
+   *                   type: array
+   *                   items:
+   *                     type: object
+   *                     properties:
+   *                       drive: { type: integer }
+   *                       filename: { type: string }
+   *                       readonly: { type: boolean }
+   *                       dirty: { type: boolean }
+   *       404: { description: Not found }
+   */
+  router.get('/api/instances/:id/hardware', async (req: Request, res: Response): Promise<void> => {
+    try {
+      res.json(await getInstanceHardware(deps, req.params.id));
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  /**
+   * @openapi
+   * /api/instances/{id}/tag-disks:
+   *   post:
+   *     tags: [Instances]
+   *     summary: Quick-tag disk images with this machine's hardware
+   *     description: Records hardware requirements (and optional tags) on disk images — by default every image mounted in this machine. Pass `requirements` to save exactly that (e.g. a selection made in the UI), or `selection` to derive it from the machine; with neither, CPU, RAM and every non-memory card with its port/address pins are used. `mode` merge (default) keeps other requirements; replace overwrites.
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema: { type: string }
+   *     requestBody:
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             properties:
+   *               filenames: { type: array, items: { type: string } }
+   *               requirements: { $ref: '#/components/schemas/DiskRequirements' }
+   *               selection:
+   *                 type: object
+   *                 properties:
+   *                   includeCpu: { type: boolean }
+   *                   includeRam: { type: boolean }
+   *                   cardIds: { type: array, items: { type: string } }
+   *                   pins: { type: object, additionalProperties: { type: array, items: { type: string } } }
+   *               mode: { type: string, enum: [merge, replace] }
+   *               addTags: { type: array, items: { type: string } }
+   *     responses:
+   *       200:
+   *         description: What each image now records
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 results:
+   *                   type: array
+   *                   items:
+   *                     type: object
+   *                     properties:
+   *                       filename: { type: string }
+   *                       requirements: { $ref: '#/components/schemas/DiskRequirements' }
+   *                       tags: { type: array, items: { type: string } }
+   *       400: { description: Invalid requirements, selection or tags (nothing written) }
+   *       404: { description: Instance or disk image not found }
+   *       409: { description: No disks mounted and none named }
+   */
+  router.post('/api/instances/:id/tag-disks', async (req: Request, res: Response): Promise<void> => {
+    try {
+      const b = req.body ?? {};
+      if (b.filenames !== undefined && !Array.isArray(b.filenames)) {
+        throw new ServiceError('`filenames` must be an array', 400);
+      }
+      res.json({
+        results: await tagDisksFromInstance(deps, req.params.id, {
+          filenames: b.filenames,
+          requirements: b.requirements,
+          selection: b.selection,
+          mode: b.mode,
+          addTags: b.addTags,
+        }),
+      });
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
   router.get('/api/instances/:id', async (req: Request, res: Response): Promise<void> => {
     try {
       res.json({ instance: await getInstanceStatus(deps, req.params.id) });

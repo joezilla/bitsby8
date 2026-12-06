@@ -31,6 +31,8 @@ import { profileNameOf } from './profile-disk-service';
 import { getClientMountRegistry } from '../client-mount-registry';
 import { safeResolvePath } from '../utils/safe-path';
 import { createLogger } from '../logger';
+import { recordDiskRuns } from './disk-metadata-service';
+import * as path from 'path';
 
 const log = createLogger('instance-manager');
 
@@ -224,6 +226,11 @@ export class InstanceManager {
     return this.info(this.require(id));
   }
 
+  /** The machine profile this instance was built from (stored, preset, or inline). */
+  getProfile(id: string): MachineProfile {
+    return this.require(id).profile;
+  }
+
   // --- internals ---
 
   private register(
@@ -343,6 +350,18 @@ export class InstanceManager {
       { id: inst.id, clientId: inst.clientId, transient: inst.transient, console: !!inst.console },
       'instance started',
     );
+    // Remember which images ran with which hardware (disk-image run history).
+    // Unawaited and non-throwing: history must never delay or fail a launch.
+    void recordDiskRuns(this.deps, {
+      instanceId: inst.id,
+      profileRef: inst.profileRef,
+      startedAt: new Date(inst.startedAt).toISOString(),
+      disks: [...getClientMountRegistry().forClient(inst.clientId)].map(([drive, e]) => ({
+        drive,
+        filename: path.basename(e.filename),
+        readonly: e.readonly,
+      })),
+    });
   }
 
   private teardown(inst: RunningInstance): void {

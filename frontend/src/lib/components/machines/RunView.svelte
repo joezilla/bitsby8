@@ -7,6 +7,7 @@
   import Button from '$lib/components/shared/Button.svelte';
   import DriveCard from '$lib/components/shared/DriveCard.svelte';
   import DiskPicker from '$lib/components/shared/DiskPicker.svelte';
+  import TagFromMachineModal from '$lib/components/disks/TagFromMachineModal.svelte';
   import InstanceConsole from '$lib/components/machines/InstanceConsole.svelte';
   import MonitorPanel from '$lib/components/machines/MonitorPanel.svelte';
   import FrontPanel from '$lib/components/machines/FrontPanel.svelte';
@@ -30,6 +31,7 @@
   // eject / insert / write-protect operate on this instance's own `inst:` client
   // via the shared client-drive API; the running guest hot-reloads live.
   let picker = $state<number | null>(null);
+  let tagging = $state(false);
   const bindingFor = (drive: number) => instance.disks.find((d) => d.drive === drive);
   const mountedCount = $derived(instance.disks.filter((d) => d.filename).length);
 
@@ -188,6 +190,15 @@
       </span>
     </div>
     <div class="actions">
+      {#if mountedCount > 0}
+        <Button
+          variant="ghost"
+          size="sm"
+          icon="sell"
+          title="Record this machine's hardware on its mounted disks, so you can find the right machine for them later"
+          onclick={() => (tagging = true)}
+        >Tag disks</Button>
+      {/if}
       <Button variant="outline" size="sm" icon="stop" onclick={stop} disabled={busy}>Stop</Button>
       <Button variant="ghost" size="sm" icon="arrow_back" onclick={onBack}>Machines</Button>
     </div>
@@ -274,9 +285,14 @@
   <DiskPicker
     title="Set disk · Drive {picker}"
     hint={instance.profileRef}
+    profileRef={profileLinkable ? instance.profileRef : undefined}
     onPick={(f) => setDrive(picker!, f, bindingFor(picker!)?.readonly ?? false)}
     onClose={() => (picker = null)}
   />
+{/if}
+
+{#if tagging}
+  <TagFromMachineModal instanceId={instance.id} title={instance.profileRef} onClose={() => (tagging = false)} />
 {/if}
 
 <style>

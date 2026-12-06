@@ -3,6 +3,13 @@
 import type {
   ServerStatus,
   DiskImageInfo,
+  DiskMetadata,
+  DiskRequirements,
+  DiskRun,
+  RankedImage,
+  HardwareSpec,
+  DiskArchiveImportResult,
+  DiskBinding,
   SnapshotInfo,
   ReadonlyWritePolicy,
   ClientBay,
@@ -170,7 +177,72 @@ export const api = {
 
   // Disk images
   listImages: () => request<{ images: string[] }>('/api/images'),
-  listImagesDetailed: () => request<{ images: DiskImageInfo[] }>('/api/images/details'),
+  listImagesDetailed: (filter: { tags?: string[]; compatibleWith?: string; hideIncompatible?: boolean } = {}) => {
+    const qs = new URLSearchParams();
+    for (const t of filter.tags ?? []) qs.append('tag', t);
+    if (filter.compatibleWith) qs.set('compatibleWith', filter.compatibleWith);
+    if (filter.hideIncompatible) qs.set('hideIncompatible', 'true');
+    const suffix = qs.toString() ? `?${qs}` : '';
+    return request<{ images: DiskImageInfo[] }>(`/api/images/details${suffix}`);
+  },
+
+  // Disk archives: zip of images + metadata manifest
+  /** URL that downloads a zip of these images with their metadata. */
+  exportImagesUrl: (filenames: string[]) => {
+    const qs = new URLSearchParams();
+    for (const f of filenames) qs.append('name', f);
+    return `/api/images/export?${qs}`;
+  },
+  importImages: async (file: File, onConflict: 'rename' | 'skip' | 'overwrite') => {
+    const form = new FormData();
+    form.append('archive', file);
+    const res = await fetch(`/api/images/import?onConflict=${onConflict}`, {
+      method: 'POST',
+      body: form,
+      credentials: 'include',
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error ?? `Import failed (${res.status})`);
+    return body as DiskArchiveImportResult;
+  },
+
+  // Disk-image metadata: tags, hardware requirements, run history, matching
+  listDiskTags: () => request<{ tags: { tag: string; count: number }[] }>('/api/images/tags'),
+  getDiskMetadata: (filename: string) =>
+    request<DiskMetadata>(`/api/images/${encodeURIComponent(filename)}/metadata`),
+  setDiskTags: (filename: string, tags: string[]) =>
+    request<{ tags: string[] }>(`/api/images/${encodeURIComponent(filename)}/tags`, {
+      method: 'PUT',
+      body: JSON.stringify({ tags }),
+    }),
+  setDiskRequirements: (filename: string, requirements: DiskRequirements) =>
+    request<{ requirements: DiskRequirements }>(`/api/images/${encodeURIComponent(filename)}/requirements`, {
+      method: 'PUT',
+      body: JSON.stringify(requirements),
+    }),
+  clearDiskRequirements: (filename: string) =>
+    request(`/api/images/${encodeURIComponent(filename)}/requirements`, { method: 'DELETE' }),
+  listDiskRuns: (filename: string) =>
+    request<{ runs: DiskRun[] }>(`/api/images/${encodeURIComponent(filename)}/runs`),
+  draftDiskRequirements: (filename: string, from: { runId: number } | { profileRef: string }) =>
+    request<{ requirements: DiskRequirements }>(
+      `/api/images/${encodeURIComponent(filename)}/requirements/draft`,
+      { method: 'POST', body: JSON.stringify(from) },
+    ),
+  getInstanceHardware: (id: string) =>
+    request<{ instanceId: string; profileRef: string; hardware: HardwareSpec; disks: DiskBinding[] }>(
+      `/api/instances/${encodeURIComponent(id)}/hardware`,
+    ),
+  tagDisksFromInstance: (
+    id: string,
+    body: { filenames: string[]; requirements: DiskRequirements; mode: 'merge' | 'replace'; addTags?: string[] },
+  ) =>
+    request<{ results: { filename: string; requirements: DiskRequirements | null; tags: string[] }[] }>(
+      `/api/instances/${encodeURIComponent(id)}/tag-disks`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  rankImagesForProfile: (profileRef: string) =>
+    request<{ images: RankedImage[] }>(`/api/profiles/${encodeURIComponent(profileRef)}/compatible-images`),
   uploadImage: (file: File) => {
     const form = new FormData();
     form.append('diskImage', file);

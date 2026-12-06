@@ -54,6 +54,16 @@ export class ClientMountRegistry {
     return new Map(this.byClient.get(clientId) ?? []);
   }
 
+  /** True when any client (including a VM instance) has this image in a bay. */
+  usesBasename(basename: string): boolean {
+    for (const drives of this.byClient.values()) {
+      for (const entry of drives.values()) {
+        if (path.basename(entry.filename) === basename) return true;
+      }
+    }
+    return false;
+  }
+
   /** Remove every override pointing at an image (matched by basename). Used
    *  when the base image is deleted. */
   clearByBasename(basename: string): void {

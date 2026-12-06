@@ -26,6 +26,15 @@ import {
   SessionContext,
 } from './jev-postmortem';
 import { isJevAvailable } from './jev-client';
+import {
+  machineFacts,
+  hardwareSpecOf,
+  HardwareSpec,
+  HardwareSelection,
+  requirementsFromSelection,
+  applyHardwareToDisks,
+  ApplyHardwareResult,
+} from './disk-metadata-service';
 
 const log = createLogger('instance-service');
 
@@ -144,6 +153,46 @@ export async function listInstanceStatus(deps: Dependencies): Promise<InstanceSt
 /** One instance's full status (with disk bindings). */
 export async function getInstanceStatus(deps: Dependencies, id: string): Promise<InstanceStatus> {
   return withDisks(deps, manager(deps).get(id));
+}
+
+/** A machine's hardware plus the disks it has mounted — what the quick-tag
+ *  dialog offers ("this image ran on this hardware"). */
+export async function getInstanceHardware(
+  deps: Dependencies,
+  id: string,
+): Promise<{ instanceId: string; profileRef: string; hardware: HardwareSpec; disks: DiskBinding[] }> {
+  const info = manager(deps).get(id);
+  const facts = await machineFacts(deps, manager(deps).getProfile(id));
+  return {
+    instanceId: id,
+    profileRef: info.profileRef,
+    hardware: hardwareSpecOf(facts),
+    disks: await disksFor(deps, info.clientId),
+  };
+}
+
+/**
+ * Quick-tag: record (a selection of) a machine's hardware as the requirements
+ * of disk images. `filenames` defaults to every image mounted in the machine;
+ * pass `requirements` to save exactly that, or `selection` to derive it from
+ * the machine (default: CPU, RAM, every non-memory card with its port pins).
+ */
+export async function tagDisksFromInstance(
+  deps: Dependencies,
+  id: string,
+  input: {
+    filenames?: string[];
+    requirements?: unknown;
+    selection?: HardwareSelection;
+    mode?: 'merge' | 'replace';
+    addTags?: unknown;
+  },
+): Promise<ApplyHardwareResult[]> {
+  const { hardware, disks } = await getInstanceHardware(deps, id);
+  const filenames = input.filenames ?? [...new Set(disks.map((d) => d.filename))];
+  if (filenames.length === 0) throw new ServiceError('This machine has no disks mounted', 409);
+  const requirements = input.requirements ?? requirementsFromSelection(hardware, input.selection);
+  return applyHardwareToDisks(deps, filenames, { requirements, mode: input.mode, addTags: input.addTags });
 }
 
 export async function createTransientInstance(
