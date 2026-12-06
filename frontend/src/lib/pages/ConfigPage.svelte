@@ -493,7 +493,7 @@
   async function copyMcpSetup() {
     const host = typeof window !== 'undefined' ? window.location.host : 'HOST:PORT';
     const cmd =
-      `claude mcp add --transport http fdcplus \\\n` +
+      `claude mcp add --transport http bitsby8 \\\n` +
       `  http://${host}/mcp \\\n` +
       `  --header "Authorization: Bearer <api-key>"`;
     try {
@@ -1357,7 +1357,7 @@
             <div style="margin-top: 14px;">
               {@render fieldLabel('Register with Claude Code')}
               <div class="cfg-code">
-<pre>claude mcp add --transport http fdcplus \
+<pre>claude mcp add --transport http bitsby8 \
   http://{typeof window !== 'undefined' ? window.location.host : 'HOST:PORT'}/mcp \
   --header "Authorization: Bearer &lt;api-key&gt;"</pre>
                 <button type="button" class="cfg-code__copy" title="Copy" onclick={copyMcpSetup}>
