@@ -213,6 +213,62 @@ describe('config routes', () => {
       const onDisk = JSON.parse(await fs.readFile(filePath, 'utf-8'));
       expect(onDisk).toEqual({ webPort: 3001 });
     });
+
+    describe('apiKey requires adminPassword (UI lockout guard)', () => {
+      test('refuses an apiKey when no admin password is set or sent', async () => {
+        const filePath = await makeTempOverride({});
+        const { app, deps } = buildApp({ overrideConfigFilePath: filePath });
+        const res = await request(app).put('/api/config/web').send({ apiKey: 'k' });
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('ADMIN_PASSWORD_REQUIRED');
+        expect(deps.runtimeConfig.apiKey).toBeNull();
+        expect(JSON.parse(await fs.readFile(filePath, 'utf-8'))).toEqual({});
+      });
+
+      test('accepts apiKey and adminPassword together', async () => {
+        const filePath = await makeTempOverride({});
+        const { app, deps } = buildApp({ overrideConfigFilePath: filePath });
+        const res = await request(app)
+          .put('/api/config/web')
+          .send({ apiKey: 'k', adminPassword: 'pw' });
+        expect(res.status).toBe(200);
+        expect(deps.runtimeConfig.apiKey).toBe('k');
+        expect(deps.runtimeConfig.adminPassword).toMatch(/^\$2/);
+      });
+
+      test('accepts an apiKey when an admin password already exists', async () => {
+        const filePath = await makeTempOverride({});
+        const { app } = buildApp({
+          overrideConfigFilePath: filePath,
+          runtimeConfig: { apiKey: null, adminPassword: '$2a$10$hash' },
+        });
+        const res = await request(app).put('/api/config/web').send({ apiKey: 'k' });
+        expect(res.status).toBe(200);
+      });
+
+      test('refuses clearing the admin password while an apiKey is set', async () => {
+        const filePath = await makeTempOverride({});
+        const { app } = buildApp({
+          overrideConfigFilePath: filePath,
+          runtimeConfig: { apiKey: 'k', adminPassword: '$2a$10$hash' },
+        });
+        const res = await request(app).put('/api/config/web').send({ adminPassword: '' });
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('ADMIN_PASSWORD_REQUIRED');
+      });
+
+      test('allows clearing both together', async () => {
+        const filePath = await makeTempOverride({});
+        const { app } = buildApp({
+          overrideConfigFilePath: filePath,
+          runtimeConfig: { apiKey: 'k', adminPassword: '$2a$10$hash' },
+        });
+        const res = await request(app)
+          .put('/api/config/web')
+          .send({ apiKey: null, adminPassword: '' });
+        expect(res.status).toBe(200);
+      });
+    });
   });
 
   describe('jev section (advisory AI)', () => {

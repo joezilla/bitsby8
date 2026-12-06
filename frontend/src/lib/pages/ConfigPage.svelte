@@ -265,6 +265,10 @@
     // Pre-flight confirmations for destructive credential changes so a
     // late "cancel" can't leave earlier sections half-saved.
     if (webDirty) {
+      if (webForm.apiKey.trim() && !adminPasswordAvailable) {
+        showToast('Set an admin password before enabling an API key — otherwise the UI locks you out.', 'error');
+        return;
+      }
       if (webForm.apiKey.trim() && !confirm(
         'Changing the API key will invalidate the previous key. Existing MCP clients need the new one. Save?',
       )) return;
@@ -412,6 +416,7 @@
   }
 
   function generateApiKey() {
+    if (!adminPasswordAvailable) return;
     // crypto.randomUUID() is only defined in secure contexts; this app
     // runs on plain HTTP over the LAN. getRandomValues() is always
     // available — 32 random bytes hex-encoded = 256-bit opaque token.
@@ -461,6 +466,13 @@
   // ---------- Admin password (UI login) ----------
 
   let showChangePassword = $state(false);
+  // An API key turns on auth for the UI, and the admin password is the only
+  // way a browser gets a session — so a key without a password is a lockout.
+  // "Available" = already stored, or being set in this same save.
+  const adminPasswordAvailable = $derived(
+    !!configStatus?.adminPasswordSet || webForm.adminPassword.length > 0,
+  );
+  const apiKeyLocked = $derived(!adminPasswordAvailable && !configStatus?.apiKeySet);
   let cpwOld = $state('');
   let cpwNew = $state('');
   let cpwSubmitting = $state(false);
@@ -485,6 +497,10 @@
   }
 
   async function clearAdminPassword() {
+    if (configStatus?.apiKeySet) {
+      showToast('Clear the API key first — with an API key and no admin password the UI is unreachable.', 'error');
+      return;
+    }
     if (!confirm('Clear the admin password? The dashboard UI will be open to anyone on the LAN.')) return;
     try {
       // Empty string maps to "clear" server-side (see routes/config.ts).
@@ -999,12 +1015,16 @@
                 bind:value={webForm.apiKey}
                 placeholder={configStatus?.apiKeySet ? '(hidden — enter to replace)' : '(no key set)'}
                 type={apiKeyRevealed ? 'text' : 'password'}
+                disabled={apiKeyLocked}
               />
             {/if}
             <IconButton icon={apiKeyRevealed ? 'visibility_off' : 'visibility'} title={apiKeyRevealed ? 'Hide key' : 'Reveal key'} on={apiKeyRevealed} onclick={toggleApiKeyReveal} />
             <IconButton icon="content_copy" title="Copy key to clipboard" onclick={copyApiKey} />
-            <Button variant="tonal" icon="autorenew" onclick={generateApiKey}>Generate</Button>
+            <Button variant="tonal" icon="autorenew" onclick={generateApiKey} disabled={apiKeyLocked}>Generate</Button>
           </div>
+          {#if apiKeyLocked}
+            <p class="cfg-hint">Set an admin password below first — an API key enables login, and without a password nobody can sign in to the UI.</p>
+          {/if}
           {#if configStatus?.apiKeySet}
             <button type="button" class="cfg-link" onclick={clearApiKey}>Clear key</button>
           {/if}
@@ -1024,7 +1044,7 @@
             {/if}
           </div>
           {#if configStatus?.adminPasswordSet}
-            <button type="button" class="cfg-link" onclick={clearAdminPassword}>Clear password</button>
+            <button type="button" class="cfg-link" onclick={clearAdminPassword} disabled={configStatus?.apiKeySet} title={configStatus?.apiKeySet ? 'Clear the API key first' : undefined}>Clear password</button>
           {/if}
 
           {#if showChangePassword && configStatus?.adminPasswordSet}
@@ -1575,6 +1595,10 @@
   }
   .cfg-link:hover {
     color: var(--fg-1);
+  }
+  .cfg-link:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
   /* Usage counters: a dense read-only grid, visually quieter than the controls
      above it — it is a spend signal, not a setting. */

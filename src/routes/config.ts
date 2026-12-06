@@ -777,6 +777,24 @@ function registerWebConfigPut(router: Router, deps: Dependencies): void {
       } else if (patch.adminPassword === '') {
         patch.adminPassword = null;
       }
+      if (patch.apiKey === '') patch.apiKey = null;
+
+      // Lockout guard: once an apiKey is set, the UI requires a session
+      // cookie, and the only way to get one is the admin password. An
+      // apiKey with no adminPassword leaves the dashboard unreachable, so
+      // refuse any patch whose *resulting* state would be that.
+      const nextApiKey = 'apiKey' in patch ? patch.apiKey : deps.runtimeConfig?.apiKey;
+      const nextAdminPw =
+        'adminPassword' in patch ? patch.adminPassword : deps.runtimeConfig?.adminPassword;
+      if (nextApiKey && !nextAdminPw) {
+        res.status(409).json({
+          error:
+            'An admin password must be set before (or together with) an API key — ' +
+            'otherwise the web UI becomes unreachable.',
+          code: 'ADMIN_PASSWORD_REQUIRED',
+        });
+        return;
+      }
 
       const ifMatch = req.header('if-match');
       if (ifMatch) {
