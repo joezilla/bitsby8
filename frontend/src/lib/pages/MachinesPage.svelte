@@ -3,7 +3,7 @@
   import { api } from '$lib/services/api';
   import { showToast } from '$lib/stores/toast';
   import { route, navigate } from '$lib/stores/route';
-  import type { InstanceStatus, ClientBay } from '$lib/types/api';
+  import type { InstanceStatus, ClientBay, InstancePostmortem } from '$lib/types/api';
   import PageHeader from '$lib/components/shared/PageHeader.svelte';
   import Button from '$lib/components/shared/Button.svelte';
   import Icon from '$lib/components/shared/Icon.svelte';
@@ -43,6 +43,12 @@
   let consoleFor = $state<InstanceStatus | null>(null);
   let snapshotsFor = $state<InstanceStatus | null>(null);
   let monitorFor = $state<InstanceStatus | null>(null);
+  // Jev session postmortems, keyed by instance id. Fetched lazily per instance —
+  // a 404 just means "not analysed", so it is swallowed rather than surfaced.
+  // `pmChecked` stops the poll loop from re-requesting a 404 every tick.
+  let postmortems = $state<Record<string, InstancePostmortem>>({});
+  let pmEnabled = $state(false);
+  const pmChecked = new Set<string>();
   // The cockpit is addressed by instance id in the URL; the live object is
   // re-resolved from every poll, so its disks/speed update in place without the
   // route ever being rewritten. This one derived replaces two effects that used
@@ -145,6 +151,42 @@
       .getClients()
       .then((r) => r.clients)
       .catch(() => []);
+    // Stopped machines may carry a session postmortem; ask once per instance.
+    for (const i of instances) {
+      if (i.status === 'stopped' && !pmChecked.has(i.id)) {
+        pmChecked.add(i.id);
+        void loadPostmortem(i.id);
+      }
+    }
+  }
+
+  /** Pull a stored postmortem for one instance. Silent on 404 (none recorded). */
+  async function loadPostmortem(id: string): Promise<void> {
+    try {
+      const { postmortem } = await api.getInstancePostmortem(id);
+      postmortems = { ...postmortems, [id]: postmortem };
+    } catch {
+      /* none on record — nothing to show */
+    }
+  }
+
+  /** Classification is fired after the stop returns, so give the server a beat. */
+  function refreshPostmortemSoon(id: string): void {
+    pmChecked.delete(id);
+    setTimeout(() => {
+      pmChecked.add(id);
+      void loadPostmortem(id);
+    }, 1500);
+  }
+
+  async function analyzeSession(i: InstanceStatus): Promise<void> {
+    try {
+      const { postmortem } = await api.analyzeInstanceSession(i.id);
+      postmortems = { ...postmortems, [i.id]: postmortem };
+      showToast(`Session analysed: ${postmortem.outcome.replace(/_/g, ' ')}`, 'success');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
   }
 
   async function act(fn: () => Promise<unknown>, ok: string) {
@@ -188,6 +230,15 @@
   // fast — so it runs slow (8s). Only cosmetic effectiveHz lags at that rate.
   // The list refreshes instances + clients at 2s. Backgrounding the tab tears
   // the interval down entirely.
+  // Whether session analysis is available at all. Read once; it is an operator
+  // setting that changes rarely, and it only decides whether an action is offered.
+  $effect(() => {
+    void api
+      .getSettings()
+      .then((sx) => (pmEnabled = sx.jevPostmortem))
+      .catch(() => (pmEnabled = false));
+  });
+
   $effect(() => {
     if (!$pageVisible) return;
     const tick = inCockpit ? loadInstances : load;
@@ -315,15 +366,44 @@
             </ul>
           {/if}
 
+          {#if postmortems[i.id]}
+            {@const pm = postmortems[i.id]}
+            <div
+              class="postmortem"
+              class:bad={pm.outcome !== 'booted_cleanly' && pm.outcome !== 'unclear'}
+              title={`${pm.outcomeDescription}\n\nAI judgment from ${pm.model} — confidence ${(pm.confidence * 100).toFixed(0)}%.${pm.bootOutputMissing ? '\n\nThe console buffer had already lost the START of this session, so any boot-related verdict was reached without the boot output — discount it accordingly.' : ''}${pm.middleOmitted ? '\n\nA middle chunk of the transcript was elided to fit the budget.' : ''}`}
+            >
+              <Icon name="psychology" size={16} />
+              <span class="pm-outcome">{pm.outcome.replace(/_/g, ' ')}</span>
+              <span class="pm-conf fdc-mono">{(pm.confidence * 100).toFixed(0)}%</span>
+              <!-- Only the missing BOOT output earns a warning marker; an elided
+                   middle usually costs a verdict nothing. -->
+              {#if pm.bootOutputMissing}<Icon name="content_cut" size={14} />{/if}
+            </div>
+          {/if}
+
           <div class="actions">
             {#if i.status === 'running'}
               <Button variant="filled" size="sm" icon="developer_board" onclick={() => navigate({ page: 'machines', detail: i.id })}>Open</Button>
-              <Button variant="outline" size="sm" icon="stop" onclick={() => act(() => api.stopInstance(i.id), 'Stopped')}>Stop</Button>
+              <Button
+                variant="outline"
+                size="sm"
+                icon="stop"
+                onclick={async () => {
+                  await act(() => api.stopInstance(i.id), 'Stopped');
+                  if (pmEnabled) refreshPostmortemSoon(i.id);
+                }}
+              >Stop</Button>
             {:else}
               <Button variant="tonal" size="sm" icon="play_arrow" onclick={() => act(() => api.startInstance(i.id), 'Started')}>Start</Button>
             {/if}
             {#if i.disks.length}
               <Button variant="ghost" size="sm" icon="photo_camera" onclick={() => (snapshotsFor = i)}>Snapshots</Button>
+            {/if}
+            {#if pmEnabled}
+              <Button variant="ghost" size="sm" icon="psychology" onclick={() => analyzeSession(i)}>
+                Analyse session
+              </Button>
             {/if}
             <Button variant="ghost" size="sm" icon="lan" onclick={() => viewClient(i.clientId)}>Client</Button>
             <Button variant="ghost" size="sm" icon="delete" danger onclick={() => destroy(i)}>Destroy</Button>
@@ -607,6 +687,31 @@
     margin-left: auto;
   }
 
+  /* An AI verdict sits visually below the hard status chips: dashed, muted, and
+     labelled, so it never reads as a measurement the server took. */
+  .postmortem {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+    padding: 4px 8px;
+    border: 1px dashed color-mix(in srgb, var(--on-surface) 25%, transparent);
+    border-radius: var(--radius-sm);
+    color: var(--on-surface-variant);
+    font: var(--text-body-sm);
+    cursor: help;
+  }
+  .postmortem.bad {
+    border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+    color: var(--warning);
+  }
+  .pm-outcome {
+    text-transform: capitalize;
+  }
+  .pm-conf {
+    margin-left: auto;
+    opacity: 0.7;
+  }
   .actions {
     display: flex;
     gap: var(--space-2);

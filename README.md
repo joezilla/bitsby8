@@ -160,11 +160,23 @@ The data directory (`/var/lib/bitsby8` on a `.deb` install) holds your disk libr
 
 ## Documentation
 
-- [DEBIAN-PACKAGE.md](DEBIAN-PACKAGE.md) — building and installing the Debian package
+Full index: **[docs/README.md](docs/README.md)**.
+
+**Using it**
 - [docs/WEB-INTERFACE.md](docs/WEB-INTERFACE.md) — web UI walkthrough
+- [docs/LAUNCHER.md](docs/LAUNCHER.md) — the `bitsby8.sh` helper script
+- [DEBIAN-PACKAGE.md](DEBIAN-PACKAGE.md) — building and installing the Debian package
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — common issues
+
+**Integrating with it**
+- [docs/API.md](docs/API.md) — the REST API: auth, conventions, endpoint groups
+- [docs/MCP.md](docs/MCP.md) — the MCP server and its 93 tools
 - [docs/WS-FDC-TRANSPORT.md](docs/WS-FDC-TRANSPORT.md) — WebSocket disk transport for simulators
 - [docs/PROTOCOL.md](docs/PROTOCOL.md) — the FDC+ serial disk protocol
-- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — common issues
+
+**Working on it**
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the system is built, and why
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — setup, scripts, and the check gate
 - [CONTRIBUTING.md](CONTRIBUTING.md) — how to contribute
 
 ---

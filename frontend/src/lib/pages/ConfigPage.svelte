@@ -27,6 +27,35 @@
   // Multi-client disk serving — DB-backed operator setting, applied live
   // (moved here from the Disks page settings modal).
   let multiClientServing = $state(false);
+  // Jev advisory AI. TWO layers, and the card keeps them visually distinct:
+  //  - `jevForm` is the config-file section (install-time, restart-required, holds
+  //    the credential) and rides the normal dirty/save-all machinery.
+  //  - the two flags below are DB-backed and apply live, so they save on toggle.
+  let jevProfileAdvisor = $state(false);
+  let jevPostmortem = $state(false);
+  let jevConfigured = $state(false);
+  let jevBusy = $state(false);
+  let jevUsage = $state<{
+    requests: number;
+    inputTokens: number;
+    outputTokens: number;
+    errors: number;
+    lastStatus: number | null;
+    lastRequestAt: string | null;
+  } | null>(null);
+  let jevAdvancedOpen = $state(false);
+  const jevForm = $state({
+    enabled: false,
+    // Empty = leave the stored key untouched, matching the webForm.apiKey
+    // convention. Unlike that one there is no reveal: the Jev key comes FROM
+    // TypeSafe, so the operator already has it, and reading it back would be
+    // attack surface with no workflow behind it.
+    apiKey: '' as string,
+    endpointUrl: '' as string,
+    model: '' as string,
+    // String, like webPort: the shared Input binds a string.
+    timeoutMs: '10000',
+  });
   let multiClientBusy = $state(false);
   let writeMaster = $state('serial');
   let writeMasterBusy = $state(false);
@@ -87,6 +116,7 @@
   let webBaseline = $state('');
   let terminalBaseline = $state('');
   let loggingBaseline = $state('');
+  let jevBaseline = $state('');
 
   let serialConnected = $derived($serverStatus?.serial.connected ?? false);
   let termConnected = $derived($terminalStatus?.connected ?? false);
@@ -109,6 +139,10 @@
     try {
       const settings = await api.getSettings();
       multiClientServing = settings.multiClientServing;
+      jevProfileAdvisor = settings.jevProfileAdvisor;
+      jevPostmortem = settings.jevPostmortem;
+      jevConfigured = settings.jevConfigured;
+      jevUsage = settings.jevUsage;
       writeMaster = settings.writeMaster || 'serial';
     } catch {
       /* non-fatal */
@@ -183,6 +217,14 @@
     webBaseline = JSON.stringify($state.snapshot(webForm));
     terminalBaseline = JSON.stringify($state.snapshot(terminalForm));
     loggingBaseline = JSON.stringify(loggingComparable());
+
+    const jev = (config as { jev?: Record<string, unknown> }).jev ?? {};
+    jevForm.enabled = (jev.enabled as boolean) ?? false;
+    jevForm.apiKey = ''; // never echoed; empty means "leave as stored"
+    jevForm.endpointUrl = (jev.endpointUrl as string) ?? '';
+    jevForm.model = (jev.model as string) ?? '';
+    jevForm.timeoutMs = String((jev.timeoutMs as number) ?? 10000);
+    jevBaseline = JSON.stringify($state.snapshot(jevForm));
   }
 
   // ---------- Dirty tracking (structural equality per section) ----------
@@ -192,9 +234,11 @@
   const terminalDirty = $derived(!!config && JSON.stringify($state.snapshot(terminalForm)) !== terminalBaseline);
   const loggingDirty = $derived(!!config && JSON.stringify(loggingComparable()) !== loggingBaseline);
 
-  const anyDirty = $derived(serialDirty || webDirty || terminalDirty || loggingDirty);
+  const jevDirty = $derived(!!config && JSON.stringify($state.snapshot(jevForm)) !== jevBaseline);
+
+  const anyDirty = $derived(serialDirty || webDirty || terminalDirty || loggingDirty || jevDirty);
   const dirtyCount = $derived(
-    [serialDirty, webDirty, terminalDirty, loggingDirty].filter(Boolean).length,
+    [serialDirty, webDirty, terminalDirty, loggingDirty, jevDirty].filter(Boolean).length,
   );
 
   // ---------- Save (unified sticky bar) ----------
@@ -228,6 +272,11 @@
         'Setting a new admin password will sign out every other browser. Save?',
       )) return;
     }
+    if (jevDirty && jevForm.enabled && !jevForm.apiKey.trim() && !configStatus?.jevApiKeySet) {
+      if (!confirm(
+        'Advisory AI is enabled but no API key is set, so it will stay inert. Save anyway?',
+      )) return;
+    }
 
     savingAll = true;
     let etag = configStatus?.etag;
@@ -256,6 +305,20 @@
         if (webForm.adminPassword.length > 0) patch.adminPassword = webForm.adminPassword;
         const r = await api.putWebConfig(patch as any, etag);
         setRestartPending('web', r.restartRequired);
+        etag = etagFor(r.mtimeMs);
+      }
+      if (jevDirty) {
+        // Only send what the operator actually set. Omitting `apiKey` is how a
+        // provisioned credential survives a toggle — the server deep-merges the
+        // subtree, so a partial patch stays partial.
+        const patch: Record<string, unknown> = { enabled: jevForm.enabled };
+        if (jevForm.apiKey.trim()) patch.apiKey = jevForm.apiKey.trim();
+        if (jevForm.endpointUrl.trim()) patch.endpointUrl = jevForm.endpointUrl.trim();
+        if (jevForm.model.trim()) patch.model = jevForm.model.trim();
+        const t = parseInt(jevForm.timeoutMs, 10);
+        if (Number.isFinite(t) && t > 0) patch.timeoutMs = t;
+        const r = await api.putJevConfig(patch as any, etag);
+        setRestartPending('jev', r.restartRequired);
         etag = etagFor(r.mtimeMs);
       }
       if (loggingDirty) {
@@ -495,6 +558,42 @@
       showToast(`Failed: ${(err as Error).message}`, 'error');
     } finally {
       wsTransportInFlight = false;
+    }
+  }
+
+  /** Clear the stored credential. Immediate (not save-bar) because it is a
+   *  revocation — the same treatment the web apiKey's clear gets. */
+  async function clearJevKey() {
+    if (!confirm('Clear the stored Jev API key? Both AI features go inert until a new key is set.')) return;
+    try {
+      const r = await api.putJevConfig({ apiKey: null }, configStatus?.etag);
+      setRestartPending('jev', r.restartRequired);
+      jevForm.apiKey = '';
+      await refresh();
+      showToast('Jev API key cleared', 'success');
+    } catch (err) {
+      showToast(`Couldn't clear the key: ${(err as Error).message}`, 'error');
+    }
+  }
+
+  async function toggleJev(which: 'jevProfileAdvisor' | 'jevPostmortem') {
+    const next = which === 'jevProfileAdvisor' ? !jevProfileAdvisor : !jevPostmortem;
+    jevBusy = true;
+    try {
+      await api.putSettings({ [which]: next });
+      if (which === 'jevProfileAdvisor') jevProfileAdvisor = next;
+      else jevPostmortem = next;
+      jevUsage = (await api.getSettings()).jevUsage;
+      showToast(
+        next && !jevConfigured
+          ? 'Enabled, but inert until the Jev config section has an API key (needs a restart)'
+          : `${which === 'jevProfileAdvisor' ? 'Boot advisory' : 'Session postmortem'} ${next ? 'enabled' : 'disabled'}`,
+        next && !jevConfigured ? 'error' : 'success',
+      );
+    } catch (err) {
+      showToast(`Failed to update setting: ${(err as Error).message}`, 'error');
+    } finally {
+      jevBusy = false;
     }
   }
 
@@ -990,6 +1089,163 @@
       </section>
 
       <!-- ============ LOGGING ============ -->
+      <!-- Advisory AI (Jev). Deliberately its own card: the two halves of the gate
+           answer different questions and have different save semantics, and burying
+           them in another section hid that. Credential + endpoint are install-time
+           (restart-required, ride the save bar); the feature flags are DB-backed and
+           apply the moment they are toggled. -->
+      <section class="cfg-card">
+        <div class="cfg-head">
+          <Icon name="psychology" size={20} class="cfg-head__icon" />
+          <div class="cfg-title">Advisory AI (Jev)</div>
+          {#if jevConfigured}
+            <Chip color="green" icon="check" size="sm">configured</Chip>
+          {:else if jevForm.enabled || configStatus?.jevApiKeySet}
+            <Chip color="amber" icon="restart_alt" size="sm">needs restart</Chip>
+          {/if}
+        </div>
+        <div class="cfg-desc tight">
+          Optional typed judgments from TypeSafe's Jev model — advisory only, never
+          gating an action. Nothing leaves this server unless both the credential below
+          and at least one feature are on.
+        </div>
+
+        <div class="cfg-row cfg-row--divided">
+          <div class="cfg-row__main">
+            <div class="cfg-row__titlerow">
+              <span class="cfg-row__title">Allow outbound AI calls</span>
+              <Chip color="amber" icon="restart_alt" size="sm">Restart</Chip>
+            </div>
+            <div class="cfg-row__desc">
+              The installation's consent to talk to the service at all. Read once at
+              startup, so a change takes effect on the next restart.
+            </div>
+          </div>
+          <Toggle
+            checked={jevForm.enabled}
+            disabled={configStatus?.configReadonly}
+            ariaLabel="Allow outbound AI calls"
+            onToggle={() => (jevForm.enabled = !jevForm.enabled)}
+          />
+        </div>
+
+        <div class="cfg-field">
+          {@render fieldLabel(
+            'API key',
+            'Your TypeSafe key. Stored in the override config file and never echoed back — leave this blank to keep the existing key.',
+          )}
+          <Input
+            type="password"
+            placeholder={configStatus?.jevApiKeySet ? '•••••••• (stored — blank leaves it unchanged)' : 'sk-…'}
+            bind:value={jevForm.apiKey}
+            disabled={configStatus?.configReadonly}
+          />
+          <div class="cfg-hint" style="margin-top: 6px;">
+            {#if configStatus?.jevApiKeySet}
+              A key is stored. Type a new one to replace it, or
+              <button type="button" class="link" onclick={clearJevKey}>clear it</button>.
+            {:else}
+              No key stored — the features stay inert until one is set.
+            {/if}
+          </div>
+        </div>
+
+        <div class="cfg-row cfg-row--divided">
+          <div class="cfg-row__main">
+            <div class="cfg-row__titlerow">
+              <span class="cfg-row__title">Boot-readiness advisory</span>
+              <Chip color="green" icon="bolt" size="sm">Live</Chip>
+              {#if !jevConfigured}<Chip color="amber" icon="key_off" size="sm">inert</Chip>{/if}
+            </div>
+            <div class="cfg-row__desc">
+              In the machine-profile editor, judge whether a collision-free profile will
+              actually boot to something usable. Bus-collision checks stay local and
+              deterministic; this never blocks a launch.
+            </div>
+          </div>
+          <Toggle
+            checked={jevProfileAdvisor}
+            disabled={jevBusy}
+            ariaLabel="Boot-readiness advisory"
+            onToggle={() => toggleJev('jevProfileAdvisor')}
+          />
+        </div>
+
+        <div class="cfg-row cfg-row--divided">
+          <div class="cfg-row__main">
+            <div class="cfg-row__titlerow">
+              <span class="cfg-row__title">Session postmortem</span>
+              <Chip color="green" icon="bolt" size="sm">Live</Chip>
+              {#if !jevConfigured}<Chip color="amber" icon="key_off" size="sm">inert</Chip>{/if}
+            </div>
+            <div class="cfg-row__desc">
+              When an emulated machine stops, classify what happened from its console
+              transcript — booted, hung during boot, crashed, disk error. Runs after the
+              stop completes, so it never delays one.
+            </div>
+          </div>
+          <Toggle
+            checked={jevPostmortem}
+            disabled={jevBusy}
+            ariaLabel="Session postmortem"
+            onToggle={() => toggleJev('jevPostmortem')}
+          />
+        </div>
+
+        {#if jevUsage}
+          <div class="cfg-subpanel">
+            {@render fieldLabel('Usage this run', 'Counters since the daemon started — a spend signal, not an audit log. A retried call counts as more than one request.')}
+            <div class="cfg-usage">
+              <div><span>Requests</span><span class="cfg-mono">{jevUsage.requests}</span></div>
+              <div><span>Input tokens</span><span class="cfg-mono">{jevUsage.inputTokens.toLocaleString()}</span></div>
+              <div><span>Output tokens</span><span class="cfg-mono">{jevUsage.outputTokens.toLocaleString()}</span></div>
+              <div><span>Errors</span><span class="cfg-mono">{jevUsage.errors}</span></div>
+              {#if jevUsage.lastStatus !== null}
+                <div>
+                  <span>Last error status</span>
+                  <span class="cfg-mono">{jevUsage.lastStatus}</span>
+                </div>
+              {/if}
+            </div>
+            {#if jevUsage.lastStatus === 401}
+              <div class="cfg-hint">401 — the key was rejected. The wiring works; the credential is wrong.</div>
+            {:else if jevUsage.lastStatus === 404}
+              <div class="cfg-hint">404 — check the endpoint URL below. It is the full endpoint, not a base.</div>
+            {:else if jevUsage.lastStatus === 422}
+              <div class="cfg-hint">422 — the service rejected the request shape. Worth reporting.</div>
+            {/if}
+          </div>
+        {/if}
+
+        <button type="button" class="cfg-disclosure" onclick={() => (jevAdvancedOpen = !jevAdvancedOpen)}>
+          <Icon name={jevAdvancedOpen ? 'expand_less' : 'expand_more'} size={18} />
+          Advanced
+        </button>
+        {#if jevAdvancedOpen}
+          <div class="cfg-subpanel">
+            <div class="cfg-field">
+              {@render fieldLabel('Endpoint URL', 'The FULL endpoint, not a base to append a path to. Blank uses the default.')}
+              <Input
+                placeholder="https://api.typesafe.ai/v1/systemone"
+                bind:value={jevForm.endpointUrl}
+                disabled={configStatus?.configReadonly}
+              />
+            </div>
+            <div class="cfg-field">
+              {@render fieldLabel('Model', 'Blank uses jev-latest.')}
+              <Input placeholder="jev-latest" bind:value={jevForm.model} disabled={configStatus?.configReadonly} />
+            </div>
+            <div class="cfg-field">
+              {@render fieldLabel('Timeout (ms)', 'An OVERALL deadline for one call, including any retries — not a per-attempt timeout.')}
+              <Input
+                type="number"
+                bind:value={jevForm.timeoutMs}
+                disabled={configStatus?.configReadonly}
+              />
+            </div>
+          </div>
+        {/if}
+      </section>
       <section class="cfg-card">
         <div class="cfg-head">
           <Icon name="description" size={20} class="cfg-head__icon" />
@@ -1319,6 +1575,38 @@
   }
   .cfg-link:hover {
     color: var(--fg-1);
+  }
+  /* Usage counters: a dense read-only grid, visually quieter than the controls
+     above it — it is a spend signal, not a setting. */
+  .cfg-usage {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 6px 18px;
+    margin-top: 6px;
+  }
+  .cfg-usage > div {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-3);
+    font: var(--text-body-sm);
+    color: var(--on-surface-variant);
+    padding: 3px 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--on-surface) 8%, transparent);
+  }
+  .cfg-disclosure {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: var(--space-3);
+    padding: 4px 0;
+    background: none;
+    border: 0;
+    color: var(--on-surface-variant);
+    font: var(--text-body-sm);
+    cursor: pointer;
+  }
+  .cfg-disclosure:hover {
+    color: var(--on-surface);
   }
   .cfg-subpanel {
     margin-top: 12px;

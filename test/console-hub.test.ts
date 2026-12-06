@@ -186,3 +186,60 @@ describe('ConsoleWaitAdapter — the serial wait engine over a console hub', () 
     adapter.dispose(); // still safe with nothing attached
   });
 });
+
+describe('ConsoleHub session head capture', () => {
+  /** A hub over a source we can push bytes into. */
+  function hubOverSource() {
+    let emit: (b: number) => void = () => {};
+    const source = {
+      onOutput: (cb: (b: number) => void) => {
+        emit = cb;
+      },
+      writeByte: () => {},
+    };
+    const hub = new ConsoleHub(source);
+    return { hub, push: (text: string) => { for (const ch of text) emit(ch.charCodeAt(0)); } };
+  }
+
+  test('a short session reports no gap and the tail holds everything', () => {
+    const { hub, push } = hubOverSource();
+    push('64K CP/M VERS 2.2\r\nA>');
+
+    const session = hub.readSession();
+    expect(session.gap).toBe(false);
+    expect(session.totalBytes).toBe(21);
+    expect(session.tail).toContain('CP/M');
+    expect(session.head).toContain('CP/M');
+  });
+
+  test('the boot output survives a session that overflows the rolling buffer', () => {
+    const { hub, push } = hubOverSource();
+    push('BOOT-BANNER-HERE');
+    push('x'.repeat(80 * 1024)); // evict the opening from the 64KB tail
+    push('FINAL-A>');
+
+    const session = hub.readSession();
+    // The rolling tail has lost the banner...
+    expect(session.tail).not.toContain('BOOT-BANNER-HERE');
+    // ...but the retained head still has it. This is the whole point.
+    expect(session.head.startsWith('BOOT-BANNER-HERE')).toBe(true);
+    expect(session.tail.endsWith('FINAL-A>')).toBe(true);
+    expect(session.gap).toBe(true);
+  });
+
+  test('the head is capped and never grows past its budget', () => {
+    const { hub, push } = hubOverSource();
+    push('y'.repeat(32 * 1024));
+    expect(hub.readSession().head.length).toBe(8 * 1024);
+  });
+
+  test('readSince still behaves exactly as before', () => {
+    const { hub, push } = hubOverSource();
+    push('ABC');
+    const first = hub.readSince(0);
+    expect(first.data).toBe('ABC');
+    expect(first.cursor).toBe(3);
+    push('DE');
+    expect(hub.readSince(first.cursor).data).toBe('DE');
+  });
+});

@@ -115,6 +115,12 @@ export function registerProfileRoutes(router: Router, deps: Dependencies): void 
    *             properties:
    *               memory: { type: array, items: { type: object } }
    *               cards: { type: array, items: { type: object } }
+   *               name:
+   *                 type: string
+   *                 description: Profile name, when the body is an edit of a saved profile. Unlocks startup-disk evidence for the advisory; without it the advisory is `degraded` and skips the storage question.
+   *               advisory:
+   *                 type: boolean
+   *                 description: Also return the Jev-backed boot-readiness advisory. Opt-in here because the profile editor re-validates on every edit. Ignored unless the `jevProfileAdvisor` setting is on and the `jev` config section is provisioned; never affects `ok`.
    *     responses:
    *       200:
    *         description: Validation result
@@ -124,7 +130,16 @@ export function registerProfileRoutes(router: Router, deps: Dependencies): void 
    */
   router.post('/api/profiles/validate', async (req: Request, res: Response): Promise<void> => {
     try {
-      res.json(await validateProfile(deps, contentFromBody(req.body ?? {})));
+      const body = req.body ?? {};
+      res.json(
+        await validateProfile(deps, contentFromBody(body), {
+          advisory: body.advisory === true,
+          // Without a name there are no startup-disk bindings to inspect, so the
+          // advisory reports `degraded` and skips the storage question. The editor
+          // knows the profile it is editing, so let it say so.
+          profileName: typeof body.name === 'string' ? body.name : undefined,
+        }),
+      );
     } catch (error) {
       sendError(res, error);
     }
@@ -542,6 +557,10 @@ export function registerProfileRoutes(router: Router, deps: Dependencies): void 
    *         name: id
    *         required: true
    *         schema: { type: string }
+   *       - in: query
+   *         name: advisory
+   *         schema: { type: string, enum: ['1', 'true'] }
+   *         description: Opt in to the Jev boot-readiness advisory. Off unless explicitly `1` or `true`.
    *     responses:
    *       200:
    *         description: Validation result
@@ -553,7 +572,18 @@ export function registerProfileRoutes(router: Router, deps: Dependencies): void 
   router.get('/api/profiles/:id/validation', async (req: Request, res: Response): Promise<void> => {
     try {
       const profile = await getProfile(deps, req.params.id);
-      res.json(await validateProfile(deps, profile));
+      // Opt-IN, like the POST path and the MCP tool. Defaulting this on would make
+      // every existing consumer of this route start billing the moment an operator
+      // enables the flag, and a loose opt-out (`!== '0'`) silently enabled the
+      // advisory for `?advisory=false`. Passing the name unlocks startup-disk
+      // evidence the ad-hoc path cannot see.
+      const wantAdvisory = req.query.advisory === '1' || req.query.advisory === 'true';
+      res.json(
+        await validateProfile(deps, profile, {
+          advisory: wantAdvisory,
+          profileName: profile.name,
+        }),
+      );
     } catch (error) {
       sendError(res, error);
     }

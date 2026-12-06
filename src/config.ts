@@ -93,6 +93,26 @@ export const SystemSchema = z.object({
     .optional(),
 });
 
+// jev.*: optional TypeSafe "Jev" System One integration (advisory AI judgments).
+// Install-time provisioning only — the API key is a secret and the daemon reads
+// it once at startup, so changes are restart-required. Whether each *feature*
+// using Jev is live is a separate, DB-backed operator flag (see
+// `services/feature-flags.ts`); this section only says "the daemon may call out
+// at all, and here is the credential". Absent/`enabled: false` => the server
+// never makes an outbound AI call and every code path stays deterministic.
+export const JevConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  apiKey: z.string().nullable().optional(),
+  /** The FULL endpoint URL, not a base to which a path is appended — named so an
+   *  operator can't reasonably read it as "the base" and get a silent 404. */
+  endpointUrl: z.string().url().optional(),
+  model: z.string().optional(),
+  timeoutMs: z.number().int().min(1000).max(60000).optional(),
+});
+
+/** Section wrapper so `PUT /api/config/jev` takes `{ jev: { ... } }`. */
+export const JevSchema = z.object({ jev: JevConfigSchema.optional() });
+
 // ---------------------------------------------------------------------------
 // Top-level schema
 // ---------------------------------------------------------------------------
@@ -107,6 +127,7 @@ export const ConfigSchema = z
     ...LoggingSchema.shape,
     ...DataSchema.shape,
     system: SystemSchema.optional(),
+    jev: JevConfigSchema.optional(),
   })
   .passthrough();
 
@@ -127,6 +148,7 @@ export const OverrideConfigSchema = z
     ...LoggingSchema.shape,
     ...DataSchema.shape,
     system: SystemSchema.optional(),
+    jev: JevConfigSchema.optional(),
   })
   .passthrough();
 
@@ -463,6 +485,12 @@ export function getExampleConfig(): string {
     apiKey: null as string | null,
     enableMcpHttp: false,
     enableWsTransport: true,
+    // Optional TypeSafe "Jev" advisory AI. Leave disabled unless you have a key;
+    // every feature that uses it is additionally gated by a live operator flag.
+    jev: {
+      enabled: false,
+      apiKey: null as string | null,
+    },
   };
 
   return JSON.stringify(example, null, 2);

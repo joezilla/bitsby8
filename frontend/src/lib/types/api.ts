@@ -254,8 +254,52 @@ export interface ProfileValidation {
   collisions: Collision[];
   claims: CardClaim[];
   memoryMap: MemoryBand[];
-  /** Non-blocking advisories (e.g. the boot vector doesn't point into ROM). */
+  /** Non-blocking advisories (e.g. the boot vector doesn't point into ROM).
+   *  Deterministic — computed from the profile, always present. */
   warnings: string[];
+  /** Optional Jev-backed boot-readiness advisory. Present only when requested,
+   *  enabled by the operator, and the call succeeded — so absence means "no
+   *  advice", never "no problems". Judgments, not facts: never gate on these. */
+  advisory?: ProfileAdvisory;
+}
+
+/** One soft, semantic finding about whether a profile will actually boot. */
+export interface AdvisoryFinding {
+  id: string;
+  label: string;
+  detail: string;
+  /** Probability of the affirmative proposition. ~0.5 means genuinely split. */
+  probability: number;
+  severity: 'info' | 'warn';
+}
+
+export interface ProfileAdvisory {
+  findings: AdvisoryFinding[];
+  bootReadiness: { score: number; legend: Record<string, string>; confidence: number } | null;
+  model: string;
+  /** Some evidence was unavailable (e.g. an unsaved profile has no disk bindings). */
+  degraded: boolean;
+}
+
+/** A Jev-classified session outcome for a machine instance (advisory AI). */
+export interface InstancePostmortem {
+  id: string;
+  instanceId: string;
+  profileRef: string | null;
+  outcome: string;
+  outcomeDescription: string;
+  confidence: number;
+  probabilities: Record<string, number>;
+  findings: { id: string; label: string; probability: number }[];
+  model: string;
+  transcriptBytes: number;
+  /** A middle chunk was elided to fit the token budget. Usually harmless. */
+  middleOmitted: boolean;
+  /** The rolling buffer had already lost the START of the session, so a
+   *  boot-related verdict was reached without the boot output. */
+  bootOutputMissing: boolean;
+  createdAt: string;
+  persisted: boolean;
 }
 
 /** A running machine's front-panel state (cockpit Phase 3). */
@@ -413,13 +457,34 @@ export interface DataSection {
   terminalOnly?: boolean;
 }
 
+/** Advisory-AI provider block. Install-time, restart-required — it holds a
+ *  credential, so `apiKey` is sent on set and never echoed back on GET (the
+ *  section comes back with `apiKeySet` instead). */
+export interface JevSection {
+  enabled?: boolean;
+  apiKey?: string | null;
+  /** The FULL endpoint URL, not a base to append a path to. */
+  endpointUrl?: string;
+  model?: string;
+  timeoutMs?: number;
+}
+
+/** The `jev` subtree as GET returns it — redacted, with presence only. */
+export interface JevSectionRead {
+  enabled?: boolean;
+  endpointUrl?: string;
+  model?: string;
+  timeoutMs?: number;
+  apiKey?: undefined;
+}
+
 export type ConfigDoc = SerialSection &
   WebSection &
   McpSection &
   DiskServingSection &
   TerminalSection &
   LoggingSection &
-  DataSection;
+  DataSection & { jev?: JevSectionRead };
 
 export interface ConfigStatus {
   // Read-only baseline shipped by the package (e.g. /etc/fdcsds/fdcsds.config.json).
@@ -435,6 +500,8 @@ export interface ConfigStatus {
   systemdManaged: boolean;
   startupEpoch: number;
   apiKeySet: boolean;
+  /** Whether the `jev` section carries a credential. Presence only. */
+  jevApiKeySet?: boolean;
   adminPasswordSet: boolean;
   mcpHttpEnabled: boolean;
   mcpHttpLive: boolean;

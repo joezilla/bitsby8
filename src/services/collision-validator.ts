@@ -15,6 +15,8 @@ import { Dependencies } from '../types';
 import { getBundle } from './bundle-registry';
 import { ProfileContent } from './profile-service';
 import { ConfigParamSpec } from './card-config';
+import { adviseProfile, ProfileAdvisory } from './jev-profile-advisor';
+import { createLogger } from '../logger';
 
 export interface CardClaim {
   cardId: string;
@@ -53,9 +55,26 @@ export interface ProfileValidation {
   /** The full resolved memory map (profile regions + card-emitted, overrides
    * applied), sorted by base — what the address-space ribbon draws. */
   memoryMap: MemoryBand[];
-  /** Non-blocking advisories (e.g. the boot vector doesn't point into ROM). */
+  /** Non-blocking advisories (e.g. the boot vector doesn't point into ROM).
+   * Deterministic and always present — computed from the profile, never inferred. */
   warnings: string[];
+  /** Optional Jev-backed boot-readiness advisory (Story: advisory AI). Present
+   * ONLY when the caller asked for it, the operator enabled it, and the call
+   * succeeded — so absence means "no advice", never "no problems". Judgments, not
+   * facts: never gate an action on this. See `jev-profile-advisor.ts`. */
+  advisory?: ProfileAdvisory;
 }
+
+/** Options for the soft half of validation. Omitted => deterministic only, which
+ * is byte-for-byte what this function returned before the advisory existed. */
+export interface ValidateProfileOptions {
+  /** Ask for the Jev advisory. Still subject to config + the operator flag. */
+  advisory?: boolean;
+  /** Saved-profile name, when known — unlocks disk-binding evidence. */
+  profileName?: string;
+}
+
+const advisoryLog = createLogger('collision-validator');
 
 const hex = (n: number) => `0x${n.toString(16).toUpperCase().padStart(2, '0')}`;
 
@@ -116,6 +135,7 @@ function memoryCollisions(memory: Array<{ id: string; base: number; size: number
 export async function validateProfile(
   deps: Dependencies,
   content: ProfileContent,
+  opts: ValidateProfileOptions = {},
 ): Promise<ProfileValidation> {
   const claims = await claimsOf(deps, content.cards);
 
@@ -201,7 +221,37 @@ export async function validateProfile(
 
   // Report footprints deduped (raw dups were only needed for self-overlap detection).
   const displayClaims = claims.map((c) => ({ ...c, ports: [...new Set(c.ports)].sort((a, b) => a - b) }));
-  return { ok: collisions.length === 0, collisions, claims: displayClaims, memoryMap, warnings };
+  const result: ProfileValidation = {
+    ok: collisions.length === 0,
+    collisions,
+    claims: displayClaims,
+    memoryMap,
+    warnings,
+  };
+
+  // Soft advisory, strictly additive. Skipped when the machine is already
+  // electrically illegal: boot advice on a profile with colliding cards is noise,
+  // and mid-edit that is the common state — so this also keeps the request volume
+  // (and the bill) down on the editor's hot path.
+  if (opts.advisory && collisions.length === 0) {
+    // Belt and braces: the advisory is additive, so NOTHING it does may surface as
+    // a validation failure. `adviseProfile` already swallows transport errors, but
+    // it also gathers state from the catalog and the DB — this catch guarantees the
+    // deterministic result above is what the caller gets no matter what.
+    try {
+      const advisory = await adviseProfile(deps, {
+        content,
+        claims: displayClaims,
+        memoryMap,
+        profileName: opts.profileName,
+      });
+      if (advisory) result.advisory = advisory;
+    } catch (err) {
+      advisoryLog.debug({ err: (err as Error)?.message }, 'boot advisory skipped');
+    }
+  }
+
+  return result;
 }
 
 export interface AutoAssignResult {

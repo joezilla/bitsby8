@@ -3,7 +3,7 @@
   import { api } from '$lib/services/api';
   import { showToast } from '$lib/stores/toast';
   import { navigate } from '$lib/stores/route';
-  import type { MachineProfile, CardDefinition, ProfileCardInstance, ProfileValidation, CpuInfo } from '$lib/types/api';
+  import type { MachineProfile, CardDefinition, ProfileCardInstance, ProfileValidation, ProfileAdvisory, CpuInfo } from '$lib/types/api';
   import Button from '$lib/components/shared/Button.svelte';
   import Card from '$lib/components/shared/Card.svelte';
   import Chip from '$lib/components/shared/Chip.svelte';
@@ -56,7 +56,8 @@
     new Set((validation?.collisions ?? []).flatMap((c) => c.offenders)),
   );
 
-  // Re-validate for bus collisions whenever the backplane changes.
+  // Re-validate for bus collisions whenever the backplane changes. Deterministic
+  // and local, so it stays un-debounced — instant feedback while editing.
   $effect(() => {
     const cards = editCards;
     const memory = profile?.memory ?? [];
@@ -67,6 +68,51 @@
         if (token === validateToken) validation = v;
       })
       .catch(() => {});
+  });
+
+  // The boot-readiness advisory is a separate, DEBOUNCED pass. It costs a remote
+  // call, and the effect above re-runs on every keystroke, so asking for it there
+  // would bill per edit. We also skip it while the machine has bus collisions:
+  // boot advice on an electrically illegal backplane is noise, and mid-edit that
+  // is the common state. The backend caches by content digest, so settling back on
+  // a configuration you already saw costs nothing.
+  let advisory = $state<ProfileAdvisory | null>(null);
+  let advisoryToken = 0;
+  // Resolve the score to a level description defensively: `score` is fractional and
+  // the legend's keys come from the service, so a rounded index can fall outside it.
+  // Clamp to the keys we were actually given rather than rendering an empty label.
+  let readinessLabel = $derived.by(() => {
+    const r = advisory?.bootReadiness;
+    if (!r) return null;
+    const keys = Object.keys(r.legend)
+      .map(Number)
+      .filter((n) => Number.isFinite(n))
+      .sort((a, b) => a - b);
+    if (!keys.length) return null;
+    const idx = Math.min(Math.max(Math.round(r.score), keys[0]), keys[keys.length - 1]);
+    return r.legend[String(idx)] ?? null;
+  });
+  $effect(() => {
+    const cards = editCards;
+    const memory = profile?.memory ?? [];
+    const collisionFree = validation?.ok === true;
+    const token = ++advisoryToken;
+    if (!collisionFree) {
+      advisory = null;
+      return;
+    }
+    const name = profile?.name;
+    const timer = setTimeout(() => {
+      api
+        // The name is what unlocks startup-disk evidence; without it the advisory
+        // comes back `degraded` and never asks the storage question.
+        .validateProfileBody({ cards, memory, advisory: true, name })
+        .then((v) => {
+          if (token === advisoryToken) advisory = v.advisory ?? null;
+        })
+        .catch(() => {});
+    }, 700);
+    return () => clearTimeout(timer);
   });
 
   async function autoAssign() {
@@ -420,6 +466,42 @@
       </div>
     {/if}
 
+    <!-- Boot-readiness advisory (Jev). Deliberately subordinate to the two bars
+         above: those are computed facts, these are a model's judgment. Shown with
+         its probabilities so an operator can weigh it, and it never gates Launch. -->
+    {#if advisory && (advisory.findings.length || advisory.bootReadiness)}
+      <div class="advisory-bar" role="status">
+        <Icon name="psychology" size={18} />
+        <div class="vb-body">
+          <strong class="adv-head">
+            Boot readiness — AI advisory
+            {#if readinessLabel}
+              <span class="adv-level">{readinessLabel}</span>
+            {/if}
+          </strong>
+          {#if advisory.findings.length}
+            <ul class="vb-list">
+              {#each advisory.findings as f (f.id)}
+                <li>
+                  <span class="adv-sev" class:warn={f.severity === 'warn'}>{f.label}</span>
+                  — {f.detail}
+                  <span class="adv-prob" title="Probability the statement is true; around 0.5 means the model was genuinely split.">
+                    p={f.probability.toFixed(2)}
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <small class="adv-foot">
+            Judgments from {advisory.model}, not checks — they never block a launch.
+            {#if advisory.degraded}
+              Some evidence was unavailable (save the profile and bind its startup disks for a fuller read).
+            {/if}
+          </small>
+        </div>
+      </div>
+    {/if}
+
     <!-- spec bar (CPU · Clock · Reset vector · Console) -->
     <div class="specbar">
       <div class="spec-cell">
@@ -685,6 +767,47 @@
     color: var(--warning);
     font: var(--text-body-sm);
     margin-top: var(--space-2);
+  }
+  /* Advisory is visually quieter than the deterministic bars on purpose — it is
+     an opinion sitting under two statements of fact. */
+  .advisory-bar {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--on-surface) 5%, transparent);
+    border: 1px dashed color-mix(in srgb, var(--on-surface) 25%, transparent);
+    color: var(--on-surface-variant);
+    font: var(--text-body-sm);
+    margin-top: var(--space-2);
+  }
+  .adv-head {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+  }
+  .adv-level {
+    font: var(--text-body-sm);
+    font-weight: 400;
+    color: var(--on-surface-variant);
+  }
+  .adv-sev {
+    font-weight: 600;
+  }
+  .adv-sev.warn {
+    color: var(--warning);
+  }
+  .adv-prob {
+    font-family: var(--font-mono, monospace);
+    font-size: 0.85em;
+    opacity: 0.7;
+    white-space: nowrap;
+  }
+  .adv-foot {
+    opacity: 0.75;
+    margin-top: var(--space-1);
   }
   .vb-body {
     flex: 1;

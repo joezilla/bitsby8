@@ -21,6 +21,8 @@ import type {
   MachineProfile,
   MachinePresetInfo,
   ProfileValidation,
+  InstancePostmortem,
+  JevSection,
   ProfileCardInstance,
   InstanceStatus,
   InstanceSnapshot,
@@ -238,9 +240,44 @@ export const api = {
       body: JSON.stringify({ onReadonlyWrite }),
     }),
   // Runtime feature settings (DB-backed, live)
-  getSettings: () => request<{ multiClientServing: boolean; writeMaster: string }>('/api/settings'),
-  putSettings: (patch: { multiClientServing?: boolean; writeMaster?: string }) =>
-    request<{ success: boolean; multiClientServing: boolean; writeMaster: string }>('/api/settings', {
+  getSettings: () =>
+    request<{
+      multiClientServing: boolean;
+      writeMaster: string;
+      jevProfileAdvisor: boolean;
+      jevPostmortem: boolean;
+      jevConfigured: boolean;
+      jevUsage: {
+        requests: number;
+        inputTokens: number;
+        outputTokens: number;
+        errors: number;
+        lastStatus: number | null;
+        lastRequestAt: string | null;
+      };
+    }>('/api/settings'),
+  putSettings: (patch: {
+    multiClientServing?: boolean;
+    writeMaster?: string;
+    jevProfileAdvisor?: boolean;
+    jevPostmortem?: boolean;
+  }) =>
+    request<{
+      success: boolean;
+      multiClientServing: boolean;
+      writeMaster: string;
+      jevProfileAdvisor: boolean;
+      jevPostmortem: boolean;
+      jevConfigured: boolean;
+      jevUsage: {
+        requests: number;
+        inputTokens: number;
+        outputTokens: number;
+        errors: number;
+        lastStatus: number | null;
+        lastRequestAt: string | null;
+      };
+    }>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
@@ -432,6 +469,21 @@ export const api = {
         headers: ifMatch ? { 'If-Match': ifMatch } : {},
       },
     ),
+  /** Advisory-AI provider block. Restart-required, and the body is nested
+   *  (`{ jev: {...} }`). A partial patch deep-merges server-side, so omitting
+   *  `apiKey` leaves a provisioned one intact; `apiKey: ''` clears it. The echoed
+   *  config has the key stripped and `jev.apiKeySet` in its place. */
+  putJevConfig: (patch: Partial<JevSection>, ifMatch?: string) =>
+    request<{
+      success: true;
+      config: ConfigDoc & { jev?: { apiKeySet?: boolean } };
+      mtimeMs: number;
+      restartRequired: boolean;
+    }>('/api/config/jev', {
+      method: 'PUT',
+      body: JSON.stringify({ jev: patch }),
+      headers: ifMatch ? { 'If-Match': ifMatch } : {},
+    }),
   putTerminalConfig: (patch: Partial<TerminalSection>, ifMatch?: string) =>
     request<{ success: true; config: ConfigDoc; mtimeMs: number; restartRequired: boolean }>('/api/config/terminal', {
       method: 'PUT',
@@ -579,7 +631,15 @@ export const api = {
       { method: 'DELETE' },
     ),
 
-  validateProfileBody: (body: { memory?: unknown[]; cards?: unknown[] }) =>
+  /** `advisory: true` also asks for the Jev boot-readiness advisory. Opt-in because
+   *  the profile editor re-validates on every edit — callers should debounce it. */
+  validateProfileBody: (body: {
+    memory?: unknown[];
+    cards?: unknown[];
+    advisory?: boolean;
+    /** Profile name — unlocks startup-disk evidence for the advisory. */
+    name?: string;
+  }) =>
     request<ProfileValidation>('/api/profiles/validate', { method: 'POST', body: JSON.stringify(body) }),
   autoAssignProfile: (body: { memory?: unknown[]; cards?: unknown[] }) =>
     request<{ content: { cards: ProfileCardInstance[] }; unresolved: string[]; changes: unknown[] }>(
@@ -609,6 +669,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ label }),
     }),
+  /** Latest Jev session postmortem. Rejects with 404 when none is on record —
+   *  which means "not analysed", never "the session was fine". */
+  getInstancePostmortem: (id: string) =>
+    request<{ postmortem: InstancePostmortem }>(
+      `/api/instances/${encodeURIComponent(id)}/postmortem`,
+    ),
+  analyzeInstanceSession: (id: string) =>
+    request<{ postmortem: InstancePostmortem }>(
+      `/api/instances/${encodeURIComponent(id)}/postmortem`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
   listInstanceDisplays: (id: string) =>
     request<{ displays: { cardId: string; descriptor: Record<string, unknown>; state: Record<string, number>; frame: string }[] }>(
       `/api/instances/${encodeURIComponent(id)}/display`,

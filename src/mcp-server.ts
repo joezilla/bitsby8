@@ -29,12 +29,14 @@ import {
   writeInstanceConsole,
   readInstanceConsole,
   runInstanceCommand,
+  analyzeInstanceSession,
 } from './services/instance-service';
 import {
   snapshotInstance,
   listInstanceSnapshots,
   restoreInstanceSnapshot,
 } from './services/instance-snapshot-service';
+import { getLatestPostmortem, listPostmortems } from './services/jev-postmortem';
 import { exportProfile, importBundle } from './services/bundle-service';
 import { burnEprom, eraseEprom } from './services/eprom-service';
 import {
@@ -50,6 +52,7 @@ import {
   ProfileContent,
 } from './services/profile-service';
 import { validateProfile, autoAssign } from './services/collision-validator';
+import { profileNameOf } from './services/profile-disk-service';
 import { enableDiskServing, disableDiskServing, broadcastStatus } from './services/disk-serving';
 import { listDiskImagesWithDetails, listCassettesWithDetails } from './services/file-listing';
 import { startRawReplay, startXmodemSend, cancelActiveTransfer } from './services/transfer';
@@ -2341,8 +2344,14 @@ export function createMcpServer(deps: Dependencies): McpServer {
       id: z.string().optional().describe('Stored Profile Identity: name@version'),
       memory: z.array(z.record(z.string(), z.any())).optional().describe('Inline memory layout (with id)'),
       cards: z.array(z.record(z.string(), z.any())).optional().describe('Inline card instances (id, ref, config)'),
+      advisory: z
+        .boolean()
+        .optional()
+        .describe(
+          'Also return the Jev-backed boot-readiness advisory (soft, semantic: "valid, but will it boot?"). Requires the jevProfileAdvisor setting on and the jev config section provisioned; silently omitted otherwise. Judgments, not facts — never affects ok.',
+        ),
     },
-    async ({ id, memory, cards }) => {
+    async ({ id, memory, cards, advisory }) => {
       try {
         const content: ProfileContent = id
           ? await getProfile(deps, id)
@@ -2353,7 +2362,11 @@ export function createMcpServer(deps: Dependencies): McpServer {
               memory: (memory ?? []) as never,
               cards: (cards ?? []) as never,
             };
-        return { content: [{ type: 'text', text: JSON.stringify(await validateProfile(deps, content), null, 2) }] };
+        const validation = await validateProfile(deps, content, {
+          advisory: advisory === true,
+          profileName: id ? (profileNameOf(id) ?? undefined) : undefined,
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(validation, null, 2) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
       }
@@ -2538,6 +2551,53 @@ export function createMcpServer(deps: Dependencies): McpServer {
     async ({ id }) => {
       try {
         return { content: [{ type: 'text', text: JSON.stringify(await listInstanceSnapshots(deps, id), null, 2) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
+      }
+    }
+  );
+
+  server.tool(
+    'get_instance_postmortem',
+    'Get the latest Jev-classified session outcome for a Machine Instance (advisory AI). ' +
+      'This is a MODEL JUDGMENT, not an observation: `outcome` is what Jev concluded from the ' +
+      'console transcript, with `confidence` and the full `probabilities` attached — weigh it the ' +
+      'way you would a colleague\'s opinion. `truncated: true` means the 64KB rolling console ' +
+      'buffer had already lost the start of the session, so any boot-related verdict was reached ' +
+      'WITHOUT the boot output in evidence (`middleOmitted` is the milder case — only a middle ' +
+      'chunk was elided). An error means no analysis is on record — it never means the session ' +
+      'was fine.',
+    {
+      id: z.string().describe('Instance id'),
+      all: z.boolean().optional().describe('Return every recorded postmortem instead of just the latest'),
+    },
+    async ({ id, all }) => {
+      try {
+        const payload = all ? await listPostmortems(deps, id) : await getLatestPostmortem(deps, id);
+        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
+      }
+    }
+  );
+
+  server.tool(
+    'analyze_instance_session',
+    'Classify what happened during a Machine Instance\'s session by reading its console transcript ' +
+      '(advisory AI, Jev). Use after a machine has run to get a typed outcome — booted cleanly, hung ' +
+      'during boot, crashed, disk error, operator aborted, no output, or unclear — plus confidence. ' +
+      'Requires the `jevPostmortem` setting on and the `jev` config section provisioned; errors with ' +
+      'JEV_UNAVAILABLE otherwise. Transient instances are analysed but never stored (`persisted:false`). ' +
+      'This runs automatically when an instance stops, so call it only to re-analyse or to analyse a ' +
+      'still-running machine.',
+    {
+      id: z.string().describe('Instance id'),
+      persist: z.boolean().optional().describe('Store the result (default true for non-transient instances)'),
+    },
+    async ({ id, persist }) => {
+      try {
+        const postmortem = await analyzeInstanceSession(deps, id, { persist });
+        return { content: [{ type: 'text', text: JSON.stringify(postmortem, null, 2) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
       }

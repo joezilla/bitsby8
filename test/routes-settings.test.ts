@@ -1,6 +1,7 @@
 /**
  * Route tests for /api/settings — the multi-client feature flag, writeMaster,
- * and the toggle-off guard that refuses disabling while >1 client is connected.
+ * the toggle-off guard that refuses disabling while >1 client is connected, and
+ * the two Jev advisory-AI flags that share this surface.
  */
 
 import express from 'express';
@@ -35,7 +36,54 @@ describe('settings routes', () => {
     const { app } = buildApp();
     const res = await request(app).get('/api/settings');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ multiClientServing: false, writeMaster: 'serial' });
+    // Both Jev features default OFF, and jevConfigured is false with no `jev`
+    // config section — the server makes no outbound AI call out of the box.
+    expect(res.body).toMatchObject({
+      multiClientServing: false,
+      writeMaster: 'serial',
+      jevProfileAdvisor: false,
+      jevPostmortem: false,
+      jevConfigured: false,
+    });
+    // Spend counters ride along read-only so the cost of the two billed features is
+    // visible where the operator already toggles them.
+    expect(res.body.jevUsage).toMatchObject({ requests: 0, inputTokens: 0, errors: 0 });
+  });
+
+  test('PUT toggles each Jev flag independently', async () => {
+    const { app } = buildApp();
+
+    const one = await request(app).put('/api/settings').send({ jevProfileAdvisor: true });
+    expect(one.status).toBe(200);
+    expect(one.body.jevProfileAdvisor).toBe(true);
+    expect(one.body.jevPostmortem).toBe(false);
+
+    const two = await request(app).put('/api/settings').send({ jevPostmortem: true });
+    expect(two.body.jevProfileAdvisor).toBe(true);
+    expect(two.body.jevPostmortem).toBe(true);
+
+    const off = await request(app).put('/api/settings').send({ jevProfileAdvisor: false });
+    expect(off.body.jevProfileAdvisor).toBe(false);
+    expect(off.body.jevPostmortem).toBe(true);
+  });
+
+  test('PUT rejects a non-boolean Jev flag', async () => {
+    const { app } = buildApp();
+    const res = await request(app).put('/api/settings').send({ jevPostmortem: 'please' });
+    expect(res.status).toBe(400);
+  });
+
+  test('jevConfigured reflects the config-file layer, not the flags', async () => {
+    // Flags on but no credential provisioned: the UI needs to see that the
+    // feature is enabled yet inert until a restart with a key.
+    const { app } = buildApp({ runtimeConfig: { jev: { enabled: true, apiKey: null } } });
+    const res = await request(app).put('/api/settings').send({ jevPostmortem: true });
+    expect(res.body.jevPostmortem).toBe(true);
+    expect(res.body.jevConfigured).toBe(false);
+
+    const ready = buildApp({ runtimeConfig: { jev: { enabled: true, apiKey: 'k' } } });
+    const res2 = await request(ready.app).get('/api/settings');
+    expect(res2.body.jevConfigured).toBe(true);
   });
 
   test('PUT enables multi-client and updates the live cache', async () => {
