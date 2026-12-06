@@ -9,7 +9,9 @@
  * - `PUT  /api/config/web`      | Per-section writes → merged, validated, atomically
  * - `PUT  /api/config/terminal` | written back to the config file the daemon loaded at
  * - `PUT  /api/config/logging`  | startup. Restart is not triggered here (Phase 2).
- * - `PUT  /api/config/data`     /
+ * - `PUT  /api/config/data`     |
+ * - `PUT  /api/config/jev`      |
+ * - `PUT  /api/config/keyboard` /
  */
 
 import { Router, Request, Response } from 'express';
@@ -30,6 +32,9 @@ import {
   TerminalSchema,
   LoggingSchema,
   DataSchema,
+  JevSchema,
+  KeyboardSchema,
+  loadOverridesFile,
 } from '../config';
 import { setMcpHttpEnabled, isMcpHttpEnabled, activeMcpSessionCount } from '../mcp-http';
 import { writePartialConfig, rollbackConfig, ConfigWriteError } from '../services/config-persistence';
@@ -53,7 +58,7 @@ export function registerConfigRoutes(router: Router, deps: Dependencies): void {
    *   get:
    *     tags: [Config]
    *     summary: Get current configuration
-   *     description: Returns current runtime configuration. Never includes `apiKey` — call `GET /api/config/status` to check whether it's set.
+   *     description: Returns current runtime configuration. Never includes `apiKey` or `jev.apiKey` — call `GET /api/config/status` to check whether either is set.
    *     responses:
    *       200:
    *         description: Current configuration
@@ -99,6 +104,14 @@ export function registerConfigRoutes(router: Router, deps: Dependencies): void {
       // Data & mode
       dataDir: safe.dataDir,
       terminalOnly: safe.terminalOnly,
+
+      // Jev (advisory AI). `apiKey` is a secret and is stripped here the same
+      // way the top-level apiKey is; presence is reported by /api/config/status.
+      jev: safe.jev ? { ...safe.jev, apiKey: undefined } : undefined,
+
+      // USB keyboard → terminal (install-time defaults; enabled/device have
+      // live overrides on /api/settings).
+      keyboard: safe.keyboard ?? undefined,
     });
   });
 
@@ -152,6 +165,7 @@ export function registerConfigRoutes(router: Router, deps: Dependencies): void {
             terminal: toJSONSchema(TerminalSchema),
             logging: toJSONSchema(LoggingSchema),
             data: toJSONSchema(DataSchema),
+            jev: toJSONSchema(JevSchema),
           },
         });
         return;
@@ -223,6 +237,7 @@ export function registerConfigRoutes(router: Router, deps: Dependencies): void {
       startupEpoch: deps.startupEpoch,
       apiKeySet: !!deps.runtimeConfig?.apiKey,
       adminPasswordSet: !!deps.runtimeConfig?.adminPassword,
+      jevApiKeySet: !!deps.runtimeConfig?.jev?.apiKey,
       mcpHttpEnabled: !!deps.runtimeConfig?.enableMcpHttp,
       mcpHttpLive: isMcpHttpEnabled(),
       mcpHttpSessions: activeMcpSessionCount(),
@@ -481,6 +496,48 @@ export function registerConfigRoutes(router: Router, deps: Dependencies): void {
   registerSectionPut(router, deps, '/api/config/terminal', TerminalSchema);
   registerSectionPut(router, deps, '/api/config/logging', LoggingSchema);
   registerSectionPut(router, deps, '/api/config/data', DataSchema);
+  // Jev is a GROUPED section holding a credential, so it needs both hooks:
+  // deep-merge so a partial patch can't wipe the saved apiKey, and redaction so
+  // the 200 body (the full merged config) never hands the key back.
+  registerSectionPut(router, deps, '/api/config/jev', JevSchema, {
+    prepare: async (patch) => {
+      const incoming = ((patch as { jev?: Record<string, unknown> }).jev ?? {}) as Record<string, unknown>;
+      // Merge over what is ALREADY in the override file, not over the effective
+      // config — folding baseline values in would quietly copy /etc defaults into
+      // the runtime override and freeze them there.
+      let existing: Record<string, unknown> = {};
+      if (deps.overrideConfigFilePath) {
+        const loaded = await loadOverridesFile(deps.overrideConfigFilePath);
+        existing = ((loaded?.config as { jev?: Record<string, unknown> } | undefined)?.jev ??
+          {}) as Record<string, unknown>;
+      }
+      const merged: Record<string, unknown> = { ...existing, ...incoming };
+      // An empty apiKey means "clear it", the same accommodation adminPassword makes.
+      if (merged.apiKey === '') merged.apiKey = null;
+      return { jev: merged };
+    },
+    redact: (config) => {
+      const jev = (config as { jev?: Record<string, unknown> }).jev;
+      if (!jev) return config;
+      const { apiKey, ...rest } = jev;
+      return { ...config, jev: { ...rest, apiKeySet: !!apiKey } };
+    },
+  });
+
+  // Keyboard is a GROUPED section too: deep-merge so `{keyboard:{grab:false}}`
+  // doesn't wipe a saved device/enabled. No secret, so no redaction.
+  registerSectionPut(router, deps, '/api/config/keyboard', KeyboardSchema, {
+    prepare: async (patch) => {
+      const incoming = ((patch as { keyboard?: Record<string, unknown> }).keyboard ?? {}) as Record<string, unknown>;
+      let existing: Record<string, unknown> = {};
+      if (deps.overrideConfigFilePath) {
+        const loaded = await loadOverridesFile(deps.overrideConfigFilePath);
+        existing = ((loaded?.config as { keyboard?: Record<string, unknown> } | undefined)?.keyboard ??
+          {}) as Record<string, unknown>;
+      }
+      return { keyboard: { ...existing, ...incoming } };
+    },
+  });
 
   // MCP HTTP: dedicated handler because it takes effect live (no restart)
   // and refuses to enable when no api key is set.
@@ -741,6 +798,24 @@ function registerWebConfigPut(router: Router, deps: Dependencies): void {
       } else if (patch.adminPassword === '') {
         patch.adminPassword = null;
       }
+      if (patch.apiKey === '') patch.apiKey = null;
+
+      // Lockout guard: once an apiKey is set, the UI requires a session
+      // cookie, and the only way to get one is the admin password. An
+      // apiKey with no adminPassword leaves the dashboard unreachable, so
+      // refuse any patch whose *resulting* state would be that.
+      const nextApiKey = 'apiKey' in patch ? patch.apiKey : deps.runtimeConfig?.apiKey;
+      const nextAdminPw =
+        'adminPassword' in patch ? patch.adminPassword : deps.runtimeConfig?.adminPassword;
+      if (nextApiKey && !nextAdminPw) {
+        res.status(409).json({
+          error:
+            'An admin password must be set before (or together with) an API key — ' +
+            'otherwise the web UI becomes unreachable.',
+          code: 'ADMIN_PASSWORD_REQUIRED',
+        });
+        return;
+      }
 
       const ifMatch = req.header('if-match');
       if (ifMatch) {
@@ -810,12 +885,31 @@ function registerWebConfigPut(router: Router, deps: Dependencies): void {
  * Validates the request body against `schema`, then hands the sanitized
  * subtree to `writePartialConfig` which merges + revalidates against
  * the full schema before writing the config file atomically.
+ *
+ * Two optional hooks exist for sections that can't use the default behaviour:
+ *
+ * - `prepare` rewrites the validated patch before it is written. **A nested
+ *   section needs this.** `writePartialConfig` merges the patch over the current
+ *   override SHALLOWLY (`{...currentOverride, ...patch}`), which is right for a
+ *   flat section — patching `baud` leaves a sibling `port` alone — but for a
+ *   grouped section it replaces the whole subtree, so `{jev:{enabled:true}}`
+ *   would silently wipe a previously saved `jev.apiKey`. `prepare` deep-merges
+ *   the subtree so a partial patch stays partial.
+ * - `redact` strips secrets from the effective config echoed back in the 200
+ *   body. The body is the full merged document, so a section holding a
+ *   credential MUST use this or the PUT hands the secret straight back.
  */
+interface SectionPutHooks {
+  prepare?: (patch: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  redact?: (config: Record<string, unknown>) => Record<string, unknown>;
+}
+
 function registerSectionPut(
   router: Router,
   deps: Dependencies,
   routePath: string,
   schema: ZodType,
+  hooks: SectionPutHooks = {},
 ): void {
   router.put(routePath, async (req: Request, res: Response): Promise<void> => {
     if (deps.configReadonly) {
@@ -864,13 +958,21 @@ function registerSectionPut(
           return;
         }
       }
+      const patch = hooks.prepare
+        ? await hooks.prepare(parseResult.data as Record<string, unknown>)
+        : (parseResult.data as Record<string, unknown>);
       const { config, mtimeMs } = await writePartialConfig(
         deps.overrideConfigFilePath,
-        parseResult.data as any,
+        patch as any,
         deps.baselineConfig,
       );
       res.set('ETag', makeConfigEtag(deps.startupEpoch, mtimeMs));
-      res.json({ success: true, config, mtimeMs, restartRequired: true });
+      res.json({
+        success: true,
+        config: hooks.redact ? hooks.redact(config as Record<string, unknown>) : config,
+        mtimeMs,
+        restartRequired: true,
+      });
     } catch (err) {
       if (err instanceof ConfigWriteError) {
         const status = err.code === 'NOT_WRITABLE' ? 403 : err.code === 'VALIDATION_FAILED' ? 400 : 500;

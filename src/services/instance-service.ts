@@ -14,9 +14,20 @@ import { getPreset, listPresets, MachinePreset } from './presets';
 import { resolveProfileRef } from './profile-service';
 import { getClientMountRegistry } from '../client-mount-registry';
 import { ConsoleInput, encodeConsoleInput, LineEnding } from './console-input';
-import { ConsoleWaitAdapter } from './console-hub';
+import { ConsoleWaitAdapter, ConsoleSessionText } from './console-hub';
 import { compileUntil, waitForTerminalOutput } from '../mcp-terminal-wait';
 import * as path from 'path';
+import { createLogger } from '../logger';
+import {
+  buildSessionExcerpt,
+  generatePostmortem,
+  MIN_SUBSTANCE_CHARS,
+  Postmortem,
+  SessionContext,
+} from './jev-postmortem';
+import { isJevAvailable } from './jev-client';
+
+const log = createLogger('instance-service');
 
 /** A disk bound to an instance (an operator mount) + its per-instance dirty state. */
 export interface DiskBinding {
@@ -158,7 +169,138 @@ export async function startInstance(deps: Dependencies, id: string): Promise<Ins
 }
 
 export async function stopInstance(deps: Dependencies, id: string): Promise<InstanceInfo> {
-  return manager(deps).stop(id);
+  // Snapshot the console transcript BEFORE stopping, while the hub is certainly
+  // still reachable, then hand the stop back unchanged. The classification itself
+  // is fired unawaited below: an advisory judgment must never delay or fail an
+  // operator's stop, so a slow or unreachable Jev costs nothing here.
+  const captured = captureSession(deps, id);
+  const info = await manager(deps).stop(id);
+  if (captured) void classifyInBackground(deps, id, captured);
+  return info;
+}
+
+/** Transcript + the non-textual facts, read synchronously off the live instance. */
+function captureSession(
+  deps: Dependencies,
+  id: string,
+): { session: ConsoleSessionText; context: SessionContext } | null {
+  try {
+    const info = manager(deps).get(id);
+    // Only a running instance has a console worth reading. This also makes
+    // stop-then-destroy classify exactly once: by the time destroy runs, the
+    // instance is already 'stopped' and there is nothing left to capture.
+    if (info.status !== 'running') return null;
+    // The session's retained opening PLUS its rolling tail. The hub keeps the first
+    // 8KB permanently, so a boot verdict no longer depends on the session having been
+    // short enough to still hold its own beginning. `gap` is the hub's own exact
+    // signal that output between the two was evicted.
+    const session = manager(deps).readConsoleSession(id);
+    return {
+      session,
+      context: {
+        profileRef: info.profileRef,
+        cpuKind: info.cpuKind,
+        transient: info.transient,
+        uptimeSeconds: info.uptimeSeconds,
+        headless: info.headless,
+        operatorInitiated: true,
+      },
+    };
+  } catch {
+    // No console, not running, already gone — nothing to analyse. Never fatal.
+    return null;
+  }
+}
+
+async function classifyInBackground(
+  deps: Dependencies,
+  id: string,
+  captured: { session: ConsoleSessionText; context: SessionContext },
+): Promise<void> {
+  try {
+    if (!(await isJevAvailable(deps, 'postmortem'))) return;
+    const excerpt = buildSessionExcerpt(captured.session);
+    // Substance gate, on the AUTOMATIC path only. The risk here is volume, not
+    // persistence class: an agent spinning a hundred smoke-test machines would make a
+    // hundred billed calls, and `transient` was a poor proxy for that — it skipped
+    // the long-running throwaway machine (worth judging) while still allowing the
+    // two-second one. Judge whether there is anything to read instead. The on-demand
+    // path has no such gate: there a person asked.
+    if (excerpt.text.trim().length < MIN_SUBSTANCE_CHARS) {
+      log.debug(
+        { id, chars: excerpt.text.trim().length },
+        'session too thin to classify; skipping',
+      );
+      return;
+    }
+    await generatePostmortem(deps, id, excerpt, captured.context, {
+      // The boot output is now always retained, so this flag means only "the hub
+      // dropped a middle chunk" — never "we never saw the boot".
+      bufferTruncated: captured.session.gap,
+    });
+  } catch {
+    // Advisory only — a failure here is invisible to the operator by design.
+  }
+}
+
+/**
+ * Classify a session on demand, for an instance whose console is still readable.
+ * Unlike the automatic path this awaits the result and reports why it could not
+ * produce one, because a person explicitly asked for it.
+ */
+export async function analyzeInstanceSession(
+  deps: Dependencies,
+  id: string,
+  opts: { persist?: boolean } = {},
+): Promise<Postmortem> {
+  if (!(await isJevAvailable(deps, 'postmortem'))) {
+    throw new ServiceError(
+      'Session analysis is unavailable: enable the `jevPostmortem` setting and provision the `jev` config section.',
+      409,
+      { code: 'JEV_UNAVAILABLE' },
+    );
+  }
+  const info = manager(deps).get(id);
+  // `InstanceManager.teardown` nulls `inst.console`, and both stop and destroy call
+  // it — so once a machine has stopped its transcript is GONE from memory, and we
+  // deliberately keep no copy (see CLAUDE.md: no transcript storage). The automatic
+  // postmortem exists precisely because this is the only moment the text exists.
+  // Say that plainly rather than letting `readConsole` throw "no live console".
+  if (info.status !== 'running') {
+    throw new ServiceError(
+      `Instance ${id} is ${info.status}, so its console transcript no longer exists — the transcript is not retained after a stop. Read the postmortem recorded at stop time instead, or analyse the machine while it is running.`,
+      409,
+      { code: 'TRANSCRIPT_GONE' },
+    );
+  }
+  const session = manager(deps).readConsoleSession(id);
+  if ((session.head + session.tail).trim().length === 0) {
+    throw new ServiceError(`Instance ${id} has no console output to analyse`, 409, {
+      code: 'EMPTY_TRANSCRIPT',
+    });
+  }
+  const excerpt = buildSessionExcerpt(session);
+  const postmortem = await generatePostmortem(
+    deps,
+    id,
+    excerpt,
+    {
+      profileRef: info.profileRef,
+      cpuKind: info.cpuKind,
+      transient: info.transient,
+      uptimeSeconds: info.uptimeSeconds,
+      headless: info.headless,
+      // Analysed mid-run on request, so no stop was asked for.
+      operatorInitiated: false,
+    },
+    { persist: opts.persist, bufferTruncated: session.gap },
+  );
+  if (!postmortem) {
+    throw new ServiceError('Session analysis did not return a result; try again.', 502, {
+      code: 'JEV_NO_RESULT',
+    });
+  }
+  return postmortem;
 }
 
 /** Change a running instance's speed live (FR-16). */
@@ -173,7 +315,19 @@ export async function setInstanceSpeed(
 }
 
 export async function destroyInstance(deps: Dependencies, id: string): Promise<void> {
-  return manager(deps).destroy(id);
+  // `InstanceManager.destroy` tears a RUNNING instance down directly, so destroying
+  // without stopping first is a session ending — and it is the common shape of the
+  // agentic loop (create transient → run → destroy). Capture before teardown nulls
+  // the console, exactly as `stopInstance` does, or that loop would never produce a
+  // postmortem at all.
+  const captured = captureSession(deps, id);
+  await manager(deps).destroy(id);
+  if (captured) void classifyInBackground(deps, id, captured);
+  // Postmortems are deliberately NOT deleted here. `instance_snapshots` outlive the
+  // instance they describe (destroy only removes the `machine_instances` row), and a
+  // judgment about a session is the same kind of artifact. Deleting also raced the
+  // unawaited insert from a preceding stop, which either orphaned a row or destroyed
+  // the postmortem the operator was meant to read.
 }
 
 export function writeInstanceConsole(

@@ -19,7 +19,9 @@ export type SectionId =
   | 'web'
   | 'mcp'
   | 'terminal'
-  | 'logging';
+  | 'logging'
+  | 'jev'
+  | 'keyboard';
 
 interface SectionState {
   dirty: boolean;
@@ -32,6 +34,8 @@ const initial: Record<SectionId, SectionState> = {
   mcp: { dirty: false, restartPending: false },
   terminal: { dirty: false, restartPending: false },
   logging: { dirty: false, restartPending: false },
+  jev: { dirty: false, restartPending: false },
+  keyboard: { dirty: false, restartPending: false },
 };
 
 export const configSections = writable<Record<SectionId, SectionState>>(initial);

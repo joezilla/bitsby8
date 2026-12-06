@@ -19,6 +19,7 @@ import {
   sendInstanceKeys,
   readInstanceFrontPanel,
   instanceFrontPanelAction,
+  analyzeInstanceSession,
 } from '../services/instance-service';
 import {
   snapshotInstance,
@@ -26,6 +27,7 @@ import {
   restoreInstanceSnapshot,
   deleteInstanceSnapshot,
 } from '../services/instance-snapshot-service';
+import { getLatestPostmortem, listPostmortems } from '../services/jev-postmortem';
 
 function sendError(res: Response, error: unknown): void {
   if (error instanceof ServiceError) {
@@ -367,6 +369,100 @@ export function registerInstanceRoutes(router: Router, deps: Dependencies): void
   router.post('/api/instances/:id/snapshots', async (req: Request, res: Response): Promise<void> => {
     try {
       res.json({ snapshot: await snapshotInstance(deps, req.params.id, req.body?.label) });
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  /**
+   * @openapi
+   * /api/instances/{id}/postmortem:
+   *   get:
+   *     tags: [Instances]
+   *     summary: Latest session postmortem (advisory AI)
+   *     description: |
+   *       The most recent Jev-classified outcome for this instance's session.
+   *
+   *       This is a **model judgment, not an observation**: `outcome` is what Jev
+   *       concluded from the console transcript, with `confidence` and the full
+   *       `probabilities` attached. `truncated: true` means the 64KB rolling
+   *       console buffer had already evicted the start of the session, so a
+   *       boot-related verdict was reached without the boot output in evidence.
+   *
+   *       404 means no analysis is on record — never "the session was fine".
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema: { type: string }
+   *       - in: query
+   *         name: all
+   *         schema: { type: boolean }
+   *         description: Return every recorded postmortem for this instance instead of just the latest.
+   *     responses:
+   *       200:
+   *         description: The postmortem
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 postmortem: { $ref: '#/components/schemas/InstancePostmortem' }
+   *       404: { description: No postmortem recorded }
+   *   post:
+   *     tags: [Instances]
+   *     summary: Analyse this instance's session now (advisory AI)
+   *     description: |
+   *       Classify the instance's current console transcript on demand. Requires the
+   *       `jevPostmortem` setting to be on and the `jev` config section provisioned,
+   *       otherwise 409. Transient instances are analysed but never stored, matching
+   *       the no-DB-residue contract — the response's `persisted` says which happened.
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema: { type: string }
+   *     requestBody:
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             properties:
+   *               persist:
+   *                 type: boolean
+   *                 description: Store the result (default true for non-transient instances).
+   *     responses:
+   *       200:
+   *         description: The postmortem
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 postmortem: { $ref: '#/components/schemas/InstancePostmortem' }
+   *       409: { description: Jev unavailable, or the instance has no console output }
+   *       502: { description: The model returned no usable result }
+   */
+  router.get('/api/instances/:id/postmortem', async (req: Request, res: Response): Promise<void> => {
+    try {
+      if (req.query.all === 'true' || req.query.all === '1') {
+        res.json({ postmortems: await listPostmortems(deps, req.params.id) });
+        return;
+      }
+      res.json({ postmortem: await getLatestPostmortem(deps, req.params.id) });
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  router.post('/api/instances/:id/postmortem', async (req: Request, res: Response): Promise<void> => {
+    try {
+      const persist = req.body?.persist;
+      res.json({
+        postmortem: await analyzeInstanceSession(deps, req.params.id, {
+          persist: persist === undefined ? undefined : persist === true,
+        }),
+      });
     } catch (error) {
       sendError(res, error);
     }

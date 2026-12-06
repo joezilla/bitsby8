@@ -37,6 +37,19 @@
   "terminalBaud": 9600,
   "terminalAutoconnect": false,
 
+  "// USB keyboard -> terminal serial port (Linux / Raspberry Pi)": "",
+  "// Type on a keyboard plugged into the Pi straight into the terminal port.": "",
+  "// enabled/device are defaults; the Config page can override them live.": "",
+  "// device: 'auto' (first /dev/input/by-id/*-event-kbd) or a /dev/input/ path": "",
+  "// grab: take the keyboard exclusively so the Pi's own console doesn't also see the keys (needs python3)": "",
+  "keyboard": {
+    "enabled": false,
+    "device": "auto",
+    "grab": true,
+    "backspace": "del",
+    "enter": "cr"
+  },
+
   "// GPIO LED status indicators (Raspberry Pi only)": "",
   "// Enable hardware status LEDs on GPIO pins": "",
   "// Set enabled to false to disable, or remove this section entirely": "",

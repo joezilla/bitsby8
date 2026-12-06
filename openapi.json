@@ -442,6 +442,160 @@
                 }
               }
             }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Deterministic non-blocking advisories (e.g. the reset vector does not point into ROM). Always present."
+          },
+          "advisory": {
+            "type": "object",
+            "description": "Optional Jev-backed boot-readiness advisory. Present only when requested, enabled by the operator, and the call succeeded — absence means \"no advice\", not \"no problems\". These are model judgments, not facts: they never affect `ok` and must never gate an action.",
+            "properties": {
+              "findings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "example": "console_reachable"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "probability": {
+                      "type": "number",
+                      "description": "Probability of the affirmative proposition (0..1). Around 0.5 means genuinely split."
+                    },
+                    "severity": {
+                      "type": "string",
+                      "enum": [
+                        "info",
+                        "warn"
+                      ]
+                    }
+                  }
+                }
+              },
+              "bootReadiness": {
+                "type": "object",
+                "nullable": true,
+                "properties": {
+                  "score": {
+                    "type": "number",
+                    "description": "Fractional position across the ordered levels in `legend`."
+                  },
+                  "legend": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "confidence": {
+                    "type": "number"
+                  }
+                }
+              },
+              "model": {
+                "type": "string",
+                "example": "jev-1.13.0"
+              },
+              "degraded": {
+                "type": "boolean",
+                "description": "Some evidence was unavailable (e.g. an unsaved profile has no startup-disk bindings to inspect)."
+              }
+            }
+          }
+        }
+      },
+      "InstancePostmortem": {
+        "type": "object",
+        "description": "A Jev-classified session outcome (advisory AI). This is a MODEL JUDGMENT, not an observation: treat `outcome` the way you would a colleague's opinion, with `confidence` and `probabilities` as how sure they were. Never gate an action on it.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "instanceId": {
+            "type": "string"
+          },
+          "profileRef": {
+            "type": "string",
+            "nullable": true
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "booted_cleanly",
+              "hung_during_boot",
+              "crashed_or_halted",
+              "disk_io_error",
+              "operator_aborted",
+              "no_meaningful_output",
+              "unclear"
+            ],
+            "description": "`unclear` is the explicit no-match outcome — the transcript did not support a verdict."
+          },
+          "outcomeDescription": {
+            "type": "string",
+            "description": "What the outcome label means."
+          },
+          "confidence": {
+            "type": "number",
+            "description": "How concentrated the choice distribution was (0..1). Not a measure of correctness."
+          },
+          "probabilities": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "example": "reached_prompt"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "probability": {
+                  "type": "number",
+                  "description": "Probability the statement is true. Around 0.5 means genuinely split."
+                }
+              }
+            }
+          },
+          "model": {
+            "type": "string",
+            "example": "jev-1.13.0"
+          },
+          "transcriptBytes": {
+            "type": "integer"
+          },
+          "middleOmitted": {
+            "type": "boolean",
+            "description": "A middle chunk of the transcript was elided to fit the token budget. Usually costs a verdict nothing."
+          },
+          "bootOutputMissing": {
+            "type": "boolean",
+            "description": "The rolling console buffer had already evicted the START of the session, so any boot-related verdict was reached WITHOUT the boot output in evidence. This is the flag that should make a reader discount `hung_during_boot`."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "persisted": {
+            "type": "boolean",
+            "description": "False when the judgment was produced but deliberately not stored (transient instances leave no DB residue)."
           }
         }
       },
@@ -1273,6 +1427,92 @@
                     "multiClientServing": {
                       "type": "boolean",
                       "description": "Multi-client disk serving (concurrent clients + per-client splinters)."
+                    },
+                    "jevProfileAdvisor": {
+                      "type": "boolean",
+                      "description": "Jev-backed advisory on machine-profile validation (boot readiness)."
+                    },
+                    "jevPostmortem": {
+                      "type": "boolean",
+                      "description": "Jev-backed session postmortem when an instance stops."
+                    },
+                    "jevUsage": {
+                      "type": "object",
+                      "readOnly": true,
+                      "description": "Process-lifetime Jev spend counters (reset by a restart). `requests` counts billable round trips, so a retried call counts more than once.",
+                      "properties": {
+                        "requests": {
+                          "type": "integer"
+                        },
+                        "inputTokens": {
+                          "type": "integer"
+                        },
+                        "outputTokens": {
+                          "type": "integer"
+                        },
+                        "errors": {
+                          "type": "integer"
+                        },
+                        "lastStatus": {
+                          "type": "integer",
+                          "nullable": true
+                        },
+                        "lastRequestAt": {
+                          "type": "string",
+                          "nullable": true,
+                          "format": "date-time"
+                        }
+                      }
+                    },
+                    "jevConfigured": {
+                      "type": "boolean",
+                      "readOnly": true,
+                      "description": "Whether the config-file `jev` section permits outbound calls (enabled + apiKey set). Restart-required; shown so the UI can explain an enabled flag that is still inert."
+                    },
+                    "keyboardCaptureEnabled": {
+                      "type": "boolean",
+                      "nullable": true,
+                      "description": "Live override of the config file's `keyboard.enabled` (USB keyboard → terminal serial port). null = inherit the file default."
+                    },
+                    "keyboardCaptureDevice": {
+                      "type": "string",
+                      "nullable": true,
+                      "description": "Live override of `keyboard.device` — 'auto' or a path under /dev/input/. null = inherit the file default."
+                    },
+                    "keyboardDefaults": {
+                      "type": "object",
+                      "readOnly": true,
+                      "description": "Install-time defaults from the config file's `keyboard` section.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "device": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "keyboardDevices": {
+                      "type": "array",
+                      "readOnly": true,
+                      "description": "Keyboards currently present under /dev/input/by-id.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "keyboardStatus": {
+                      "type": "object",
+                      "nullable": true,
+                      "readOnly": true,
+                      "description": "Live capture status (state disabled|waiting|capturing|error, grabbed, keysSent, keysDropped, lastError). Also pushed over socket.io as `keyboard:status`."
                     }
                   }
                 }
@@ -1294,6 +1534,20 @@
                 "properties": {
                   "multiClientServing": {
                     "type": "boolean"
+                  },
+                  "jevProfileAdvisor": {
+                    "type": "boolean"
+                  },
+                  "jevPostmortem": {
+                    "type": "boolean"
+                  },
+                  "keyboardCaptureEnabled": {
+                    "type": "boolean",
+                    "nullable": true
+                  },
+                  "keyboardCaptureDevice": {
+                    "type": "string",
+                    "nullable": true
                   }
                 }
               }
@@ -2189,6 +2443,14 @@
                     "items": {
                       "type": "object"
                     }
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "Profile name, when the body is an edit of a saved profile. Unlocks startup-disk evidence for the advisory; without it the advisory is `degraded` and skips the storage question."
+                  },
+                  "advisory": {
+                    "type": "boolean",
+                    "description": "Also return the Jev-backed boot-readiness advisory. Opt-in here because the profile editor re-validates on every edit. Ignored unless the `jevProfileAdvisor` setting is on and the `jev` config section is provisioned; never affects `ok`."
                   }
                 }
               }
@@ -2752,6 +3014,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "advisory",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "true"
+              ]
+            },
+            "description": "Opt in to the Jev boot-readiness advisory. Off unless explicitly `1` or `true`."
           }
         ],
         "responses": {
@@ -3335,6 +3609,109 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/instances/{id}/postmortem": {
+      "get": {
+        "tags": [
+          "Instances"
+        ],
+        "summary": "Latest session postmortem (advisory AI)",
+        "description": "The most recent Jev-classified outcome for this instance's session.\n\nThis is a **model judgment, not an observation**: `outcome` is what Jev\nconcluded from the console transcript, with `confidence` and the full\n`probabilities` attached. `truncated: true` means the 64KB rolling\nconsole buffer had already evicted the start of the session, so a\nboot-related verdict was reached without the boot output in evidence.\n\n404 means no analysis is on record — never \"the session was fine\".\n",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "all",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Return every recorded postmortem for this instance instead of just the latest."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The postmortem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "postmortem": {
+                      "$ref": "#/components/schemas/InstancePostmortem"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No postmortem recorded"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Instances"
+        ],
+        "summary": "Analyse this instance's session now (advisory AI)",
+        "description": "Classify the instance's current console transcript on demand. Requires the\n`jevPostmortem` setting to be on and the `jev` config section provisioned,\notherwise 409. Transient instances are analysed but never stored, matching\nthe no-DB-residue contract — the response's `persisted` says which happened.\n",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "persist": {
+                    "type": "boolean",
+                    "description": "Store the result (default true for non-transient instances)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The postmortem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "postmortem": {
+                      "$ref": "#/components/schemas/InstancePostmortem"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Jev unavailable",
+            "or the instance has no console output": null
+          },
+          "502": {
+            "description": "The model returned no usable result"
           }
         }
       }
@@ -5456,7 +5833,7 @@
           "Config"
         ],
         "summary": "Get current configuration",
-        "description": "Returns current runtime configuration. Never includes `apiKey` — call `GET /api/config/status` to check whether it's set.",
+        "description": "Returns current runtime configuration. Never includes `apiKey` or `jev.apiKey` — call `GET /api/config/status` to check whether either is set.",
         "responses": {
           "200": {
             "description": "Current configuration"

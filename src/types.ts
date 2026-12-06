@@ -92,6 +92,10 @@ export interface Dependencies {
   // in WebServer.setup once deps are assembled.
   instanceManager?: import('./services/instance-manager').InstanceManager;
 
+  // Physical USB keyboard → terminal serial port (Linux). Instantiated in the
+  // WebServer constructor, started in start(), stopped in stop().
+  keyboardCapture?: import('./services/keyboard-capture').KeyboardCaptureService;
+
   // Mutable server state
   server: FdcServer | null;
   diskServingEnabled: boolean;

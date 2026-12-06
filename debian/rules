@@ -87,6 +87,10 @@ override_dh_auto_install:
 	# runtime loads it to surface the git-derived version, commit, and
 	# build timestamp via /api/status.
 	cp build-info.json debian/bitsby8/usr/lib/bitsby8/ || true
+	# USB keyboard capture's exclusive-grab helper (python3). The daemon finds
+	# it at dist/../scripts/, the same relative layout as a dev checkout.
+	mkdir -p debian/bitsby8/usr/lib/bitsby8/scripts
+	install -m 0755 scripts/bitsby8-kbdgrab debian/bitsby8/usr/lib/bitsby8/scripts/bitsby8-kbdgrab
 
 	# Create symlink for binary
 	mkdir -p debian/bitsby8/usr/bin

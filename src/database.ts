@@ -118,6 +118,32 @@ export interface InstanceSnapshotRecord {
   created_at: string;
 }
 
+/** How many postmortems to keep per instance. They outlive the instance (like
+ *  snapshots), so something has to bound them. */
+const MAX_POSTMORTEMS_PER_INSTANCE = 10;
+
+/** A Jev session postmortem (advisory AI) — one classified run of an instance.
+ * `outcome` is a model judgment with `confidence`/`probabilities` attached, never
+ * an observed fact; `truncated` says the console buffer had already lost the start
+ * of the session, so the verdict was reached without the boot output. */
+export interface InstancePostmortemRecord {
+  id: string;
+  instance_id: string;
+  profile_ref: string | null;
+  outcome: string;
+  confidence: number | null;
+  probabilities: string | null; // JSON: { [outcome]: probability }
+  findings: string | null;      // JSON: [{ id, label, probability }]
+  model: string | null;
+  transcript_bytes: number;
+  /** A middle chunk of the transcript was elided to fit the budget. 0 | 1 */
+  truncated: number;
+  /** The rolling console buffer had already lost the START of the session, so any
+   *  boot-related verdict was reached without the boot output. 0 | 1 */
+  boot_output_missing: number;
+  created_at: string;
+}
+
 /** A Machine Profile (Bitsby8) — a versioned Primitive (name@version + sha256
  * `digest`) describing a machine declaratively. The full profile (CPU, clock,
  * memory/ROM layout, card instances) is stored as JSON with ROM images base64.
@@ -138,6 +164,35 @@ export interface MachineProfileRecord {
   source: string; // 'user' | 'preset' | 'imported'
   created_at: string;
 }
+
+/**
+ * Full, idempotent DDL for `instance_postmortems`.
+ *
+ * Held as a named constant because it is used TWICE: once as a migration (so a fresh
+ * install gets it in order) and once as a post-migration re-assert. That belt is
+ * needed because `schema_version` tracks migrations by POSITIONAL INDEX, so two
+ * branches that each append a migration both claim the same slot — this repo's
+ * `rom_images` table took slot 13 on another branch, and a database carrying it would
+ * silently skip this one and then fail on anything that touches the table. The DDL is
+ * `IF NOT EXISTS` throughout, so asserting it on every start costs nothing.
+ */
+const POSTMORTEMS_DDL = `
+  CREATE TABLE IF NOT EXISTS instance_postmortems (
+    id TEXT PRIMARY KEY,
+    instance_id TEXT NOT NULL,
+    profile_ref TEXT,
+    outcome TEXT NOT NULL,
+    confidence REAL,
+    probabilities TEXT,
+    findings TEXT,
+    model TEXT,
+    transcript_bytes INTEGER NOT NULL DEFAULT 0,
+    truncated INTEGER NOT NULL DEFAULT 0,
+    boot_output_missing INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_instance_postmortems_instance ON instance_postmortems(instance_id);
+`;
 
 // Schema migrations, applied in order. Each runs inside a transaction.
 const MIGRATIONS: string[] = [
@@ -312,6 +367,18 @@ const MIGRATIONS: string[] = [
   // keystrokes are folded to A–Z at the RX boundary. Metadata, not hardware —
   // stored alongside panel_base, OUTSIDE the content digest and the 8sim spec.
   `ALTER TABLE machine_profiles ADD COLUMN uppercase_input INTEGER NOT NULL DEFAULT 0;`,
+
+  // Migration 13: Jev session postmortems — what happened during one run of a
+  // machine instance, classified from its console transcript when it ended.
+  // A row is an ADVISORY JUDGMENT, not an observation: `outcome` is the model's
+  // choice and `confidence`/`probabilities` are how sure it was, so readers must
+  // treat it the way they'd treat a colleague's opinion, not a log line. Rows are
+  // kept per run (an instance can be started and stopped many times), newest-first,
+  // pruned to MAX_POSTMORTEMS_PER_INSTANCE, and they outlive their instance — like
+  // `instance_snapshots` do. `truncated` records that a middle chunk of the
+  // transcript was elided; `boot_output_missing` records the serious case, that the
+  // console buffer had already lost the session's start.
+  POSTMORTEMS_DDL,
 ];
 
 export class Database {
@@ -370,6 +437,14 @@ export class Database {
       migrate();
       console.log(`Applied database migration ${i}`);
     }
+
+    // Re-assert schema whose migration slot may have been consumed by a different
+    // branch's migration. `schema_version` tracks by positional index, so a database
+    // advanced on another branch records slot N as applied even though THIS branch's
+    // migration N is a different statement — which would be skipped forever, and then
+    // fail at the first query. Idempotent (`IF NOT EXISTS`), so this is a no-op on a
+    // database that got it through the migration above.
+    this.db.exec(POSTMORTEMS_DDL);
   }
 
   /**
@@ -995,7 +1070,7 @@ export class Database {
         "UPDATE machine_profiles SET id = ? || '@' || version, name = ? WHERE name = ?"
       ).run(newName, newName, oldName);
       db.prepare('UPDATE profile_disks SET profile_name = ? WHERE profile_name = ?').run(newName, oldName);
-      for (const table of ['machine_instances', 'instance_snapshots'] as const) {
+      for (const table of ['machine_instances', 'instance_snapshots', 'instance_postmortems'] as const) {
         db.prepare(
           `UPDATE ${table} SET profile_ref = ? || substr(profile_ref, ?) WHERE substr(profile_ref, 1, ?) = ?`
         ).run(newPrefix, plen + 1, plen, oldPrefix);
@@ -1035,6 +1110,72 @@ export class Database {
   async deleteInstanceSnapshot(id: string): Promise<void> {
     this.ensureInitialized();
     this.db!.prepare('DELETE FROM instance_snapshots WHERE id = ?').run(id);
+  }
+
+  // --- Instance postmortems (Jev advisory AI) ---
+
+  async insertInstancePostmortem(
+    rec: Omit<InstancePostmortemRecord, 'created_at'>,
+  ): Promise<void> {
+    this.ensureInitialized();
+    this.db!.prepare(
+      `INSERT INTO instance_postmortems
+         (id, instance_id, profile_ref, outcome, confidence, probabilities, findings,
+          model, transcript_bytes, truncated, boot_output_missing, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`
+    ).run(
+      rec.id,
+      rec.instance_id,
+      rec.profile_ref,
+      rec.outcome,
+      rec.confidence,
+      rec.probabilities,
+      rec.findings,
+      rec.model,
+      rec.transcript_bytes,
+      rec.truncated,
+      rec.boot_output_missing,
+    );
+    // Cap history per instance. Nothing else reclaims these rows (they outlive
+    // their instance by design, like snapshots), and an instance can be started and
+    // stopped indefinitely — so without a cap a long-lived machine accumulates a row
+    // per run forever.
+    this.db!.prepare(
+      `DELETE FROM instance_postmortems
+        WHERE instance_id = ?
+          AND id NOT IN (
+            SELECT id FROM instance_postmortems
+             WHERE instance_id = ?
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?
+          )`
+    ).run(rec.instance_id, rec.instance_id, MAX_POSTMORTEMS_PER_INSTANCE);
+  }
+
+  /** The most recent postmortem for an instance, or undefined. */
+  async getLatestInstancePostmortem(
+    instanceId: string,
+  ): Promise<InstancePostmortemRecord | undefined> {
+    this.ensureInitialized();
+    return this.db!.prepare(
+      `SELECT * FROM instance_postmortems WHERE instance_id = ?
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`
+    ).get(instanceId) as InstancePostmortemRecord | undefined;
+  }
+
+  async listInstancePostmortems(instanceId: string): Promise<InstancePostmortemRecord[]> {
+    this.ensureInitialized();
+    return this.db!.prepare(
+      `SELECT * FROM instance_postmortems WHERE instance_id = ?
+       ORDER BY created_at DESC, rowid DESC`
+    ).all(instanceId) as InstancePostmortemRecord[];
+  }
+
+  /** Drop an instance's postmortems — called when the instance itself is destroyed
+   *  so a judgment never outlives the thing it was about. */
+  async deleteInstancePostmortems(instanceId: string): Promise<void> {
+    this.ensureInitialized();
+    this.db!.prepare('DELETE FROM instance_postmortems WHERE instance_id = ?').run(instanceId);
   }
 
   isInitialized(): boolean {

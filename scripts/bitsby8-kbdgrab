@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""bitsby8-kbdgrab — exclusive-grab a Linux evdev keyboard and stream its key events.
+
+Usage: bitsby8-kbdgrab /dev/input/by-id/<...>-event-kbd
+
+Why a helper at all: the only way to stop the Pi's own console (tty1/getty) from
+*also* receiving the keystrokes is the EVIOCGRAB ioctl, which Node can't issue
+without a native addon. Python's fcntl can, and python3 ships on Raspberry Pi OS,
+so the .deb stays Architecture: all with nothing to compile.
+
+Output: one 8-byte little-endian record per EV_KEY event on stdout —
+    u16 type, u16 code, s32 value
+— a fixed, architecture-independent framing (the kernel's own input_event is 16
+bytes on 32-bit userspace and 24 on 64-bit). The grab is released by the kernel
+when this process exits and the fd closes; nothing to clean up.
+
+Exit codes: 0 on EOF/SIGTERM, 2 on usage error, 3 if the device can't be opened,
+4 if the device went away (unplugged).
+"""
+
+import errno
+import fcntl
+import os
+import signal
+import struct
+import sys
+
+EVIOCGRAB = 0x40044590  # _IOW('E', 0x90, int)
+EV_KEY = 1
+RAW_FMT = 'llHHi'  # struct input_event: timeval{sec,usec}, type, code, value
+RAW_SIZE = struct.calcsize(RAW_FMT)
+OUT = struct.Struct('<HHi')
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        sys.stderr.write('usage: bitsby8-kbdgrab <device>\n')
+        return 2
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        fd = os.open(sys.argv[1], os.O_RDONLY)
+    except OSError as e:
+        sys.stderr.write('OPENFAIL %s\n' % e.strerror)
+        return 3
+    try:
+        fcntl.ioctl(fd, EVIOCGRAB, 1)
+        sys.stderr.write('GRABBED\n')
+    except OSError as e:
+        # Keep going without exclusivity — capture still works, but the keys
+        # also reach the local console. The daemon surfaces this in status.
+        sys.stderr.write('GRABFAIL %s\n' % e.strerror)
+    sys.stderr.flush()
+
+    out = sys.stdout.buffer
+    buf = b''
+    while True:
+        try:
+            chunk = os.read(fd, RAW_SIZE * 64)
+        except OSError as e:
+            if e.errno == errno.EINTR:
+                continue
+            if e.errno == errno.ENODEV:
+                return 4
+            raise
+        if not chunk:
+            return 0
+        buf += chunk
+        while len(buf) >= RAW_SIZE:
+            _sec, _usec, etype, code, value = struct.unpack(RAW_FMT, buf[:RAW_SIZE])
+            buf = buf[RAW_SIZE:]
+            if etype == EV_KEY:
+                out.write(OUT.pack(etype, code, value))
+        try:
+            out.flush()
+        except BrokenPipeError:
+            return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

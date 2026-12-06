@@ -19,7 +19,12 @@ import { Dependencies } from '../types';
 import { ServiceError } from './service-error';
 import { getSim } from './bundle-registry';
 import { resolveProfile, MachineProfile } from './resolver';
-import { ConsoleHub, ConsoleSubscriber, consoleSourceFromCard } from './console-hub';
+import {
+  ConsoleHub,
+  ConsoleSessionText,
+  ConsoleSubscriber,
+  consoleSourceFromCard,
+} from './console-hub';
 import { DisplaySurface, displaySourceFromCard } from './display-hub';
 import { KeyboardSink, keyboardSourceFromCard } from './keyboard-hub';
 import { profileNameOf } from './profile-disk-service';
@@ -463,6 +468,12 @@ export class InstanceManager {
   /** Read accumulated console output since `cursor` (request/response, for MCP). */
   readConsole(id: string, cursor = 0): { data: string; cursor: number } {
     return this.getConsole(id).readSince(cursor);
+  }
+
+  /** The session's opening + rolling tail — for reasoning about how a machine came
+   *  up, which the rolling buffer alone cannot answer on a long session. */
+  readConsoleSession(id: string): ConsoleSessionText {
+    return this.getConsole(id).readSession();
   }
 
   private require(id: string): RunningInstance {

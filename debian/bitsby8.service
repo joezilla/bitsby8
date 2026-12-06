@@ -7,7 +7,7 @@ After=network.target
 Type=simple
 User=bitsby8
 Group=bitsby8
-SupplementaryGroups=dialout gpio
+SupplementaryGroups=dialout gpio input
 
 # Environment
 EnvironmentFile=-/etc/default/bitsby8

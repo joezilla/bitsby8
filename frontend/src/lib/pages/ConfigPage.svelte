@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '$lib/services/api';
-  import { serverStatus, terminalStatus } from '$lib/services/socket';
+  import { serverStatus, terminalStatus, keyboardStatus } from '$lib/services/socket';
   import Button from '$lib/components/shared/Button.svelte';
   import IconButton from '$lib/components/shared/IconButton.svelte';
   import Icon from '$lib/components/shared/Icon.svelte';
@@ -13,7 +13,13 @@
   import RestartBanner from '$lib/components/shared/RestartBanner.svelte';
   import { showToast } from '$lib/stores/toast';
   import { setRestartPending } from '$lib/stores/configDirty';
-  import type { SerialPortInfo, ConfigDoc, ConfigStatus } from '$lib/types/api';
+  import type {
+    SerialPortInfo,
+    ConfigDoc,
+    ConfigStatus,
+    KeyboardDevice,
+    KeyboardCaptureStatus,
+  } from '$lib/types/api';
 
   let config = $state<ConfigDoc | null>(null);
   let configStatus = $state<ConfigStatus | null>(null);
@@ -27,8 +33,57 @@
   // Multi-client disk serving — DB-backed operator setting, applied live
   // (moved here from the Disks page settings modal).
   let multiClientServing = $state(false);
+  // Jev advisory AI. TWO layers, and the card keeps them visually distinct:
+  //  - `jevForm` is the config-file section (install-time, restart-required, holds
+  //    the credential) and rides the normal dirty/save-all machinery.
+  //  - the two flags below are DB-backed and apply live, so they save on toggle.
+  let jevProfileAdvisor = $state(false);
+  let jevPostmortem = $state(false);
+  let jevConfigured = $state(false);
+  let jevBusy = $state(false);
+  let jevUsage = $state<{
+    requests: number;
+    inputTokens: number;
+    outputTokens: number;
+    errors: number;
+    lastStatus: number | null;
+    lastRequestAt: string | null;
+  } | null>(null);
+  let jevAdvancedOpen = $state(false);
+  const jevForm = $state({
+    enabled: false,
+    // Empty = leave the stored key untouched, matching the webForm.apiKey
+    // convention. Unlike that one there is no reveal: the Jev key comes FROM
+    // TypeSafe, so the operator already has it, and reading it back would be
+    // attack surface with no workflow behind it.
+    apiKey: '' as string,
+    endpointUrl: '' as string,
+    model: '' as string,
+    // String, like webPort: the shared Input binds a string.
+    timeoutMs: '10000',
+  });
   let multiClientBusy = $state(false);
   let writeMaster = $state('serial');
+  // USB keyboard → terminal. Same two layers as Jev:
+  //  - `keyboardForm` is the config-file section (install-time defaults,
+  //    restart-required) and rides the save bar;
+  //  - the live overrides below are DB-backed and apply on change.
+  //    `null` = inherit the file default.
+  let kbdLiveEnabled = $state<boolean | null>(null);
+  let kbdLiveDevice = $state<string | null>(null);
+  let kbdDefaults = $state<{ enabled: boolean; device: string }>({ enabled: false, device: 'auto' });
+  let kbdDevices = $state<KeyboardDevice[]>([]);
+  let kbdInitialStatus = $state<KeyboardCaptureStatus | null>(null);
+  let kbdBusy = $state(false);
+  let kbdAdvancedOpen = $state(false);
+  const keyboardForm = $state({
+    enabled: false,
+    device: 'auto',
+    grab: true,
+    backspace: 'del' as 'bs' | 'del',
+    enter: 'cr' as 'cr' | 'crlf' | 'lf',
+    helperPath: '',
+  });
   let writeMasterBusy = $state(false);
   let connectedClients = $derived($serverStatus?.multiClient?.clients ?? []);
   let loading = $state(true);
@@ -87,6 +142,8 @@
   let webBaseline = $state('');
   let terminalBaseline = $state('');
   let loggingBaseline = $state('');
+  let jevBaseline = $state('');
+  let keyboardBaseline = $state('');
 
   let serialConnected = $derived($serverStatus?.serial.connected ?? false);
   let termConnected = $derived($terminalStatus?.connected ?? false);
@@ -109,7 +166,12 @@
     try {
       const settings = await api.getSettings();
       multiClientServing = settings.multiClientServing;
+      jevProfileAdvisor = settings.jevProfileAdvisor;
+      jevPostmortem = settings.jevPostmortem;
+      jevConfigured = settings.jevConfigured;
+      jevUsage = settings.jevUsage;
       writeMaster = settings.writeMaster || 'serial';
+      applyKbdSettings(settings);
     } catch {
       /* non-fatal */
     }
@@ -183,6 +245,23 @@
     webBaseline = JSON.stringify($state.snapshot(webForm));
     terminalBaseline = JSON.stringify($state.snapshot(terminalForm));
     loggingBaseline = JSON.stringify(loggingComparable());
+
+    const jev = (config as { jev?: Record<string, unknown> }).jev ?? {};
+    jevForm.enabled = (jev.enabled as boolean) ?? false;
+    jevForm.apiKey = ''; // never echoed; empty means "leave as stored"
+    jevForm.endpointUrl = (jev.endpointUrl as string) ?? '';
+    jevForm.model = (jev.model as string) ?? '';
+    jevForm.timeoutMs = String((jev.timeoutMs as number) ?? 10000);
+    jevBaseline = JSON.stringify($state.snapshot(jevForm));
+
+    const kb = config.keyboard ?? {};
+    keyboardForm.enabled = kb.enabled ?? false;
+    keyboardForm.device = kb.device ?? 'auto';
+    keyboardForm.grab = kb.grab ?? true;
+    keyboardForm.backspace = kb.backspace ?? 'del';
+    keyboardForm.enter = kb.enter ?? 'cr';
+    keyboardForm.helperPath = kb.helperPath ?? '';
+    keyboardBaseline = JSON.stringify($state.snapshot(keyboardForm));
   }
 
   // ---------- Dirty tracking (structural equality per section) ----------
@@ -192,9 +271,13 @@
   const terminalDirty = $derived(!!config && JSON.stringify($state.snapshot(terminalForm)) !== terminalBaseline);
   const loggingDirty = $derived(!!config && JSON.stringify(loggingComparable()) !== loggingBaseline);
 
-  const anyDirty = $derived(serialDirty || webDirty || terminalDirty || loggingDirty);
+  const jevDirty = $derived(!!config && JSON.stringify($state.snapshot(jevForm)) !== jevBaseline);
+
+  const keyboardDirty = $derived(!!config && JSON.stringify($state.snapshot(keyboardForm)) !== keyboardBaseline);
+
+  const anyDirty = $derived(serialDirty || webDirty || terminalDirty || loggingDirty || jevDirty || keyboardDirty);
   const dirtyCount = $derived(
-    [serialDirty, webDirty, terminalDirty, loggingDirty].filter(Boolean).length,
+    [serialDirty, webDirty, terminalDirty, loggingDirty, jevDirty, keyboardDirty].filter(Boolean).length,
   );
 
   // ---------- Save (unified sticky bar) ----------
@@ -221,11 +304,20 @@
     // Pre-flight confirmations for destructive credential changes so a
     // late "cancel" can't leave earlier sections half-saved.
     if (webDirty) {
+      if (webForm.apiKey.trim() && !adminPasswordAvailable) {
+        showToast('Set an admin password before enabling an API key — otherwise the UI locks you out.', 'error');
+        return;
+      }
       if (webForm.apiKey.trim() && !confirm(
         'Changing the API key will invalidate the previous key. Existing MCP clients need the new one. Save?',
       )) return;
       if (webForm.adminPassword.length > 0 && !confirm(
         'Setting a new admin password will sign out every other browser. Save?',
+      )) return;
+    }
+    if (jevDirty && jevForm.enabled && !jevForm.apiKey.trim() && !configStatus?.jevApiKeySet) {
+      if (!confirm(
+        'Advisory AI is enabled but no API key is set, so it will stay inert. Save anyway?',
       )) return;
     }
 
@@ -256,6 +348,33 @@
         if (webForm.adminPassword.length > 0) patch.adminPassword = webForm.adminPassword;
         const r = await api.putWebConfig(patch as any, etag);
         setRestartPending('web', r.restartRequired);
+        etag = etagFor(r.mtimeMs);
+      }
+      if (jevDirty) {
+        // Only send what the operator actually set. Omitting `apiKey` is how a
+        // provisioned credential survives a toggle — the server deep-merges the
+        // subtree, so a partial patch stays partial.
+        const patch: Record<string, unknown> = { enabled: jevForm.enabled };
+        if (jevForm.apiKey.trim()) patch.apiKey = jevForm.apiKey.trim();
+        if (jevForm.endpointUrl.trim()) patch.endpointUrl = jevForm.endpointUrl.trim();
+        if (jevForm.model.trim()) patch.model = jevForm.model.trim();
+        const t = parseInt(jevForm.timeoutMs, 10);
+        if (Number.isFinite(t) && t > 0) patch.timeoutMs = t;
+        const r = await api.putJevConfig(patch as any, etag);
+        setRestartPending('jev', r.restartRequired);
+        etag = etagFor(r.mtimeMs);
+      }
+      if (keyboardDirty) {
+        const r = await api.putKeyboardConfig({
+          enabled: keyboardForm.enabled,
+          device: keyboardForm.device.trim() || 'auto',
+          grab: keyboardForm.grab,
+          backspace: keyboardForm.backspace,
+          enter: keyboardForm.enter,
+          // Blank = the bundled helper. Only send a path the operator typed.
+          ...(keyboardForm.helperPath.trim() ? { helperPath: keyboardForm.helperPath.trim() } : {}),
+        }, etag);
+        setRestartPending('keyboard', r.restartRequired);
         etag = etagFor(r.mtimeMs);
       }
       if (loggingDirty) {
@@ -349,6 +468,7 @@
   }
 
   function generateApiKey() {
+    if (!adminPasswordAvailable) return;
     // crypto.randomUUID() is only defined in secure contexts; this app
     // runs on plain HTTP over the LAN. getRandomValues() is always
     // available — 32 random bytes hex-encoded = 256-bit opaque token.
@@ -398,6 +518,13 @@
   // ---------- Admin password (UI login) ----------
 
   let showChangePassword = $state(false);
+  // An API key turns on auth for the UI, and the admin password is the only
+  // way a browser gets a session — so a key without a password is a lockout.
+  // "Available" = already stored, or being set in this same save.
+  const adminPasswordAvailable = $derived(
+    !!configStatus?.adminPasswordSet || webForm.adminPassword.length > 0,
+  );
+  const apiKeyLocked = $derived(!adminPasswordAvailable && !configStatus?.apiKeySet);
   let cpwOld = $state('');
   let cpwNew = $state('');
   let cpwSubmitting = $state(false);
@@ -422,6 +549,10 @@
   }
 
   async function clearAdminPassword() {
+    if (configStatus?.apiKeySet) {
+      showToast('Clear the API key first — with an API key and no admin password the UI is unreachable.', 'error');
+      return;
+    }
     if (!confirm('Clear the admin password? The dashboard UI will be open to anyone on the LAN.')) return;
     try {
       // Empty string maps to "clear" server-side (see routes/config.ts).
@@ -495,6 +626,93 @@
       showToast(`Failed: ${(err as Error).message}`, 'error');
     } finally {
       wsTransportInFlight = false;
+    }
+  }
+
+  /** Clear the stored credential. Immediate (not save-bar) because it is a
+   *  revocation — the same treatment the web apiKey's clear gets. */
+  async function clearJevKey() {
+    if (!confirm('Clear the stored Jev API key? Both AI features go inert until a new key is set.')) return;
+    try {
+      const r = await api.putJevConfig({ apiKey: null }, configStatus?.etag);
+      setRestartPending('jev', r.restartRequired);
+      jevForm.apiKey = '';
+      await refresh();
+      showToast('Jev API key cleared', 'success');
+    } catch (err) {
+      showToast(`Couldn't clear the key: ${(err as Error).message}`, 'error');
+    }
+  }
+
+  async function toggleJev(which: 'jevProfileAdvisor' | 'jevPostmortem') {
+    const next = which === 'jevProfileAdvisor' ? !jevProfileAdvisor : !jevPostmortem;
+    jevBusy = true;
+    try {
+      await api.putSettings({ [which]: next });
+      if (which === 'jevProfileAdvisor') jevProfileAdvisor = next;
+      else jevPostmortem = next;
+      jevUsage = (await api.getSettings()).jevUsage;
+      showToast(
+        next && !jevConfigured
+          ? 'Enabled, but inert until the Jev config section has an API key (needs a restart)'
+          : `${which === 'jevProfileAdvisor' ? 'Boot advisory' : 'Session postmortem'} ${next ? 'enabled' : 'disabled'}`,
+        next && !jevConfigured ? 'error' : 'success',
+      );
+    } catch (err) {
+      showToast(`Failed to update setting: ${(err as Error).message}`, 'error');
+    } finally {
+      jevBusy = false;
+    }
+  }
+
+  // ---------- USB keyboard → terminal (live half) ----------
+
+  const kbdStatus = $derived($keyboardStatus ?? kbdInitialStatus);
+  const kbdEffectiveEnabled = $derived(kbdLiveEnabled ?? kbdDefaults.enabled);
+  const kbdSupported = $derived(kbdStatus?.supported ?? true);
+
+  function applyKbdSettings(s: {
+    keyboardCaptureEnabled: boolean | null;
+    keyboardCaptureDevice: string | null;
+    keyboardDefaults: { enabled: boolean; device: string };
+    keyboardDevices: KeyboardDevice[];
+    keyboardStatus: KeyboardCaptureStatus | null;
+  }) {
+    kbdLiveEnabled = s.keyboardCaptureEnabled;
+    kbdLiveDevice = s.keyboardCaptureDevice;
+    kbdDefaults = s.keyboardDefaults;
+    kbdDevices = s.keyboardDevices ?? [];
+    kbdInitialStatus = s.keyboardStatus;
+  }
+
+  async function putKbd(patch: { keyboardCaptureEnabled?: boolean | null; keyboardCaptureDevice?: string | null }) {
+    kbdBusy = true;
+    try {
+      const r = await api.putSettings(patch);
+      applyKbdSettings(r);
+      // The socket push usually beats us here; this covers a missed event.
+      if (r.keyboardStatus) keyboardStatus.set(r.keyboardStatus);
+    } catch (err) {
+      showToast(`Failed to update keyboard capture: ${(err as Error).message}`, 'error');
+    } finally {
+      kbdBusy = false;
+    }
+  }
+
+  async function refreshKbdDevices() {
+    try {
+      applyKbdSettings(await api.getSettings());
+    } catch (err) {
+      showToast(`Failed to list keyboards: ${(err as Error).message}`, 'error');
+    }
+  }
+
+  function kbdStateChip(s: KeyboardCaptureStatus | null): { color?: 'green' | 'amber' | 'red'; label: string } {
+    switch (s?.state) {
+      case 'capturing': return { color: 'green', label: s.grabbed ? 'Capturing' : 'Capturing (not grabbed)' };
+      case 'waiting': return { color: 'amber', label: 'Waiting for keyboard' };
+      case 'error': return { color: 'red', label: 'Error' };
+      default: return { label: 'Off' };
     }
   }
 
@@ -757,6 +975,164 @@
         </div>
       </section>
 
+      <!-- ============ USB KEYBOARD → TERMINAL ============ -->
+      <!-- Two layers, like Jev: the live controls (DB-backed, apply on change) on
+           top, the install-time defaults (config file, restart-required, save bar)
+           under "Install defaults". -->
+      <section class="cfg-card">
+        <div class="cfg-head">
+          <Icon name="keyboard" size={20} class="cfg-head__icon" />
+          <div class="cfg-title">USB keyboard → terminal</div>
+          {#if kbdSupported}
+            {@const chip = kbdStateChip(kbdStatus)}
+            <Chip color={chip.color} size="sm">{chip.label}</Chip>
+          {:else}
+            <Chip size="sm">Linux only</Chip>
+          {/if}
+        </div>
+        <div class="cfg-desc tight">
+          Type on a keyboard plugged into this server straight into the terminal serial
+          port — no browser needed. Keys are dropped while the terminal port is closed or
+          an XMODEM/replay transfer is running.
+        </div>
+
+        {#if !kbdSupported}
+          <div class="cfg-hint">This server isn't running on Linux, so there is no keyboard to capture.</div>
+        {:else}
+          <div class="cfg-row cfg-row--divided">
+            <div class="cfg-row__main">
+              <div class="cfg-row__titlerow">
+                <span class="cfg-row__title">Capture keyboard</span>
+                <Chip color="green" icon="bolt" size="sm">Live</Chip>
+              </div>
+              <div class="cfg-row__desc">
+                {#if kbdLiveEnabled === null}
+                  Using the install default ({kbdDefaults.enabled ? 'on' : 'off'}).
+                {:else}
+                  Overriding the install default ({kbdDefaults.enabled ? 'on' : 'off'}) —
+                  <button type="button" class="link" disabled={kbdBusy} onclick={() => putKbd({ keyboardCaptureEnabled: null })}>use default</button>.
+                {/if}
+              </div>
+            </div>
+            <Toggle
+              checked={kbdEffectiveEnabled}
+              disabled={kbdBusy}
+              ariaLabel="Capture USB keyboard"
+              onToggle={() => putKbd({ keyboardCaptureEnabled: !kbdEffectiveEnabled })}
+            />
+          </div>
+
+          <div class="cfg-block">
+            {@render fieldLabel('Keyboard', 'Which /dev/input keyboard to read. "Auto" takes the first keyboard found and follows replugs.')}
+            <div class="cfg-inputrow">
+              <Select
+                value={kbdLiveDevice ?? ''}
+                disabled={kbdBusy}
+                onchange={(e) => {
+                  const v = (e.target as HTMLSelectElement).value;
+                  putKbd({ keyboardCaptureDevice: v === '' ? null : v });
+                }}
+              >
+                <option value="">Use install default ({kbdDefaults.device})</option>
+                <option value="auto">Auto — first keyboard found</option>
+                {#each kbdDevices as d}
+                  <option value={d.path}>{d.name}</option>
+                {/each}
+                {#if kbdLiveDevice && kbdLiveDevice !== 'auto' && !kbdDevices.some((d) => d.path === kbdLiveDevice)}
+                  <option value={kbdLiveDevice}>{kbdLiveDevice} (not connected)</option>
+                {/if}
+              </Select>
+              <Button variant="outline" size="sm" icon="refresh" onclick={refreshKbdDevices}>Rescan</Button>
+            </div>
+            {#if kbdDevices.length === 0}
+              <div class="cfg-hint" style="margin-top: 6px;">No keyboards detected under <code>/dev/input/by-id</code>.</div>
+            {/if}
+          </div>
+
+          {#if kbdStatus && kbdStatus.state !== 'disabled'}
+            <div class="cfg-hint">
+              {#if kbdStatus.device}Reading <code>{kbdStatus.device}</code> · {/if}
+              {kbdStatus.keysSent.toLocaleString()} keys sent{#if kbdStatus.keysDropped} · {kbdStatus.keysDropped.toLocaleString()} dropped{/if}
+            </div>
+            {#if kbdStatus.state === 'capturing' && !kbdStatus.grabbed}
+              <div class="cfg-hint" style="margin-top: 6px;">
+                <Icon name="warning" size={14} /> Not grabbed exclusively — keys also reach the Pi's own
+                console. Enable “Exclusive grab” below and make sure <code>python3</code> is installed.
+              </div>
+            {/if}
+            {#if kbdStatus.lastError}
+              <div class="cfg-hint" style="margin-top: 6px;">
+                <Icon name="error" size={14} /> {kbdStatus.lastError}
+                {#if /EACCES|permission/i.test(kbdStatus.lastError)}
+                  — the service user needs to be in the <code>input</code> group.
+                {/if}
+              </div>
+            {/if}
+          {/if}
+        {/if}
+
+        <!-- Install defaults (config file, restart-required) -->
+        <button type="button" class="cfg-disclosure" onclick={() => (kbdAdvancedOpen = !kbdAdvancedOpen)}>
+          <Icon name={kbdAdvancedOpen ? 'expand_less' : 'expand_more'} size={18} />
+          Install defaults
+          <Chip color="amber" icon="restart_alt" size="sm">Restart</Chip>
+        </button>
+        {#if kbdAdvancedOpen}
+          <div class="cfg-row cfg-row--divided">
+            <div class="cfg-row__main">
+              <div class="cfg-row__title">Enabled by default</div>
+              <div class="cfg-row__desc">Used when the live switch above is set to “use default”.</div>
+            </div>
+            <Toggle
+              checked={keyboardForm.enabled}
+              disabled={configStatus?.configReadonly}
+              ariaLabel="Keyboard capture enabled by default"
+              onToggle={() => (keyboardForm.enabled = !keyboardForm.enabled)}
+            />
+          </div>
+          <div class="cfg-row cfg-row--divided">
+            <div class="cfg-row__main">
+              <div class="cfg-row__title">Exclusive grab</div>
+              <div class="cfg-row__desc">
+                Take the keyboard exclusively so the Pi's local console doesn't also receive
+                the keys. Uses the bundled <code>python3</code> helper.
+              </div>
+            </div>
+            <Toggle
+              checked={keyboardForm.grab}
+              disabled={configStatus?.configReadonly}
+              ariaLabel="Exclusive grab"
+              onToggle={() => (keyboardForm.grab = !keyboardForm.grab)}
+            />
+          </div>
+          <div class="cfg-grid-side">
+            <div>
+              {@render fieldLabel('Default keyboard', "'auto' or a /dev/input path.")}
+              <Input bind:value={keyboardForm.device} placeholder="auto" disabled={configStatus?.configReadonly} />
+            </div>
+            <div>
+              {@render fieldLabel('Backspace sends')}
+              <Select bind:value={keyboardForm.backspace} disabled={configStatus?.configReadonly}>
+                <option value="del">DEL (0x7F)</option>
+                <option value="bs">BS (0x08)</option>
+              </Select>
+            </div>
+            <div>
+              {@render fieldLabel('Enter sends')}
+              <Select bind:value={keyboardForm.enter} disabled={configStatus?.configReadonly}>
+                <option value="cr">CR</option>
+                <option value="crlf">CR LF</option>
+                <option value="lf">LF</option>
+              </Select>
+            </div>
+            <div>
+              {@render fieldLabel('Helper path', 'Blank = the bundled bitsby8-kbdgrab.')}
+              <Input bind:value={keyboardForm.helperPath} placeholder="(bundled)" disabled={configStatus?.configReadonly} />
+            </div>
+          </div>
+        {/if}
+      </section>
+
       <!-- ============ DISK SERVING ============ -->
       <section class="cfg-card">
         <div class="cfg-head">
@@ -900,12 +1276,16 @@
                 bind:value={webForm.apiKey}
                 placeholder={configStatus?.apiKeySet ? '(hidden — enter to replace)' : '(no key set)'}
                 type={apiKeyRevealed ? 'text' : 'password'}
+                disabled={apiKeyLocked}
               />
             {/if}
             <IconButton icon={apiKeyRevealed ? 'visibility_off' : 'visibility'} title={apiKeyRevealed ? 'Hide key' : 'Reveal key'} on={apiKeyRevealed} onclick={toggleApiKeyReveal} />
             <IconButton icon="content_copy" title="Copy key to clipboard" onclick={copyApiKey} />
-            <Button variant="tonal" icon="autorenew" onclick={generateApiKey}>Generate</Button>
+            <Button variant="tonal" icon="autorenew" onclick={generateApiKey} disabled={apiKeyLocked}>Generate</Button>
           </div>
+          {#if apiKeyLocked}
+            <p class="cfg-hint">Set an admin password below first — an API key enables login, and without a password nobody can sign in to the UI.</p>
+          {/if}
           {#if configStatus?.apiKeySet}
             <button type="button" class="cfg-link" onclick={clearApiKey}>Clear key</button>
           {/if}
@@ -925,7 +1305,7 @@
             {/if}
           </div>
           {#if configStatus?.adminPasswordSet}
-            <button type="button" class="cfg-link" onclick={clearAdminPassword}>Clear password</button>
+            <button type="button" class="cfg-link" onclick={clearAdminPassword} disabled={configStatus?.apiKeySet} title={configStatus?.apiKeySet ? 'Clear the API key first' : undefined}>Clear password</button>
           {/if}
 
           {#if showChangePassword && configStatus?.adminPasswordSet}
@@ -990,6 +1370,163 @@
       </section>
 
       <!-- ============ LOGGING ============ -->
+      <!-- Advisory AI (Jev). Deliberately its own card: the two halves of the gate
+           answer different questions and have different save semantics, and burying
+           them in another section hid that. Credential + endpoint are install-time
+           (restart-required, ride the save bar); the feature flags are DB-backed and
+           apply the moment they are toggled. -->
+      <section class="cfg-card">
+        <div class="cfg-head">
+          <Icon name="psychology" size={20} class="cfg-head__icon" />
+          <div class="cfg-title">Advisory AI (Jev)</div>
+          {#if jevConfigured}
+            <Chip color="green" icon="check" size="sm">configured</Chip>
+          {:else if jevForm.enabled || configStatus?.jevApiKeySet}
+            <Chip color="amber" icon="restart_alt" size="sm">needs restart</Chip>
+          {/if}
+        </div>
+        <div class="cfg-desc tight">
+          Optional typed judgments from TypeSafe's Jev model — advisory only, never
+          gating an action. Nothing leaves this server unless both the credential below
+          and at least one feature are on.
+        </div>
+
+        <div class="cfg-row cfg-row--divided">
+          <div class="cfg-row__main">
+            <div class="cfg-row__titlerow">
+              <span class="cfg-row__title">Allow outbound AI calls</span>
+              <Chip color="amber" icon="restart_alt" size="sm">Restart</Chip>
+            </div>
+            <div class="cfg-row__desc">
+              The installation's consent to talk to the service at all. Read once at
+              startup, so a change takes effect on the next restart.
+            </div>
+          </div>
+          <Toggle
+            checked={jevForm.enabled}
+            disabled={configStatus?.configReadonly}
+            ariaLabel="Allow outbound AI calls"
+            onToggle={() => (jevForm.enabled = !jevForm.enabled)}
+          />
+        </div>
+
+        <div class="cfg-field">
+          {@render fieldLabel(
+            'API key',
+            'Your TypeSafe key. Stored in the override config file and never echoed back — leave this blank to keep the existing key.',
+          )}
+          <Input
+            type="password"
+            placeholder={configStatus?.jevApiKeySet ? '•••••••• (stored — blank leaves it unchanged)' : 'sk-…'}
+            bind:value={jevForm.apiKey}
+            disabled={configStatus?.configReadonly}
+          />
+          <div class="cfg-hint" style="margin-top: 6px;">
+            {#if configStatus?.jevApiKeySet}
+              A key is stored. Type a new one to replace it, or
+              <button type="button" class="link" onclick={clearJevKey}>clear it</button>.
+            {:else}
+              No key stored — the features stay inert until one is set.
+            {/if}
+          </div>
+        </div>
+
+        <div class="cfg-row cfg-row--divided">
+          <div class="cfg-row__main">
+            <div class="cfg-row__titlerow">
+              <span class="cfg-row__title">Boot-readiness advisory</span>
+              <Chip color="green" icon="bolt" size="sm">Live</Chip>
+              {#if !jevConfigured}<Chip color="amber" icon="key_off" size="sm">inert</Chip>{/if}
+            </div>
+            <div class="cfg-row__desc">
+              In the machine-profile editor, judge whether a collision-free profile will
+              actually boot to something usable. Bus-collision checks stay local and
+              deterministic; this never blocks a launch.
+            </div>
+          </div>
+          <Toggle
+            checked={jevProfileAdvisor}
+            disabled={jevBusy}
+            ariaLabel="Boot-readiness advisory"
+            onToggle={() => toggleJev('jevProfileAdvisor')}
+          />
+        </div>
+
+        <div class="cfg-row cfg-row--divided">
+          <div class="cfg-row__main">
+            <div class="cfg-row__titlerow">
+              <span class="cfg-row__title">Session postmortem</span>
+              <Chip color="green" icon="bolt" size="sm">Live</Chip>
+              {#if !jevConfigured}<Chip color="amber" icon="key_off" size="sm">inert</Chip>{/if}
+            </div>
+            <div class="cfg-row__desc">
+              When an emulated machine stops, classify what happened from its console
+              transcript — booted, hung during boot, crashed, disk error. Runs after the
+              stop completes, so it never delays one.
+            </div>
+          </div>
+          <Toggle
+            checked={jevPostmortem}
+            disabled={jevBusy}
+            ariaLabel="Session postmortem"
+            onToggle={() => toggleJev('jevPostmortem')}
+          />
+        </div>
+
+        {#if jevUsage}
+          <div class="cfg-subpanel">
+            {@render fieldLabel('Usage this run', 'Counters since the daemon started — a spend signal, not an audit log. A retried call counts as more than one request.')}
+            <div class="cfg-usage">
+              <div><span>Requests</span><span class="cfg-mono">{jevUsage.requests}</span></div>
+              <div><span>Input tokens</span><span class="cfg-mono">{jevUsage.inputTokens.toLocaleString()}</span></div>
+              <div><span>Output tokens</span><span class="cfg-mono">{jevUsage.outputTokens.toLocaleString()}</span></div>
+              <div><span>Errors</span><span class="cfg-mono">{jevUsage.errors}</span></div>
+              {#if jevUsage.lastStatus !== null}
+                <div>
+                  <span>Last error status</span>
+                  <span class="cfg-mono">{jevUsage.lastStatus}</span>
+                </div>
+              {/if}
+            </div>
+            {#if jevUsage.lastStatus === 401}
+              <div class="cfg-hint">401 — the key was rejected. The wiring works; the credential is wrong.</div>
+            {:else if jevUsage.lastStatus === 404}
+              <div class="cfg-hint">404 — check the endpoint URL below. It is the full endpoint, not a base.</div>
+            {:else if jevUsage.lastStatus === 422}
+              <div class="cfg-hint">422 — the service rejected the request shape. Worth reporting.</div>
+            {/if}
+          </div>
+        {/if}
+
+        <button type="button" class="cfg-disclosure" onclick={() => (jevAdvancedOpen = !jevAdvancedOpen)}>
+          <Icon name={jevAdvancedOpen ? 'expand_less' : 'expand_more'} size={18} />
+          Advanced
+        </button>
+        {#if jevAdvancedOpen}
+          <div class="cfg-subpanel">
+            <div class="cfg-field">
+              {@render fieldLabel('Endpoint URL', 'The FULL endpoint, not a base to append a path to. Blank uses the default.')}
+              <Input
+                placeholder="https://api.typesafe.ai/v1/systemone"
+                bind:value={jevForm.endpointUrl}
+                disabled={configStatus?.configReadonly}
+              />
+            </div>
+            <div class="cfg-field">
+              {@render fieldLabel('Model', 'Blank uses jev-latest.')}
+              <Input placeholder="jev-latest" bind:value={jevForm.model} disabled={configStatus?.configReadonly} />
+            </div>
+            <div class="cfg-field">
+              {@render fieldLabel('Timeout (ms)', 'An OVERALL deadline for one call, including any retries — not a per-attempt timeout.')}
+              <Input
+                type="number"
+                bind:value={jevForm.timeoutMs}
+                disabled={configStatus?.configReadonly}
+              />
+            </div>
+          </div>
+        {/if}
+      </section>
       <section class="cfg-card">
         <div class="cfg-head">
           <Icon name="description" size={20} class="cfg-head__icon" />
@@ -1319,6 +1856,42 @@
   }
   .cfg-link:hover {
     color: var(--fg-1);
+  }
+  .cfg-link:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  /* Usage counters: a dense read-only grid, visually quieter than the controls
+     above it — it is a spend signal, not a setting. */
+  .cfg-usage {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 6px 18px;
+    margin-top: 6px;
+  }
+  .cfg-usage > div {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-3);
+    font: var(--text-body-sm);
+    color: var(--on-surface-variant);
+    padding: 3px 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--on-surface) 8%, transparent);
+  }
+  .cfg-disclosure {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: var(--space-3);
+    padding: 4px 0;
+    background: none;
+    border: 0;
+    color: var(--on-surface-variant);
+    font: var(--text-body-sm);
+    cursor: pointer;
+  }
+  .cfg-disclosure:hover {
+    color: var(--on-surface);
   }
   .cfg-subpanel {
     margin-top: 12px;

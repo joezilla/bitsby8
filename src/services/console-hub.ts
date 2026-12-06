@@ -30,7 +30,32 @@ export interface ConsoleRead {
   cursor: number;
 }
 
+/** The session's opening plus its rolling tail, for readers that need to reason
+ *  about how a machine came up rather than what is on screen now. */
+export interface ConsoleSessionText {
+  /** First `HEAD_CAPTURE_BYTES` of the session — the boot output. */
+  head: string;
+  /** Whatever the rolling buffer still holds. */
+  tail: string;
+  /** Total bytes the machine has ever emitted. */
+  totalBytes: number;
+  /** True when the rolling buffer dropped output between `head` and `tail`. */
+  gap: boolean;
+}
+
 const MAX_CONSOLE_BUFFER = 64 * 1024;
+
+/**
+ * Bytes of the session's OPENING kept permanently, alongside the rolling tail.
+ *
+ * The rolling buffer answers "what is on screen now", which is what a terminal and
+ * a send-and-wait round trip need. It cannot answer "how did this machine come up",
+ * because on any session longer than 64KB the boot output has been evicted — and a
+ * boot banner is the single most diagnostic thing a vintage machine ever prints.
+ * This keeps the first chunk so that question stays answerable for the whole
+ * session. Memory-only and session-scoped: it dies with the hub, no file, no table.
+ */
+const HEAD_CAPTURE_BYTES = 8 * 1024;
 
 export class ConsoleHub {
   private subscribers = new Set<ConsoleSubscriber>();
@@ -38,13 +63,17 @@ export class ConsoleHub {
    * request/response reader (MCP) can poll output it wasn't subscribed for. */
   private buffer = '';
   private totalBytes = 0;
+  /** The session's opening, captured once and never evicted. */
+  private head = '';
 
   constructor(private readonly source: IConsoleSource) {
     // Shared TX multiplexer: the hub is the source's single output handler.
     this.source.onOutput((byte) => {
       const b = byte & 0xff;
       // Always buffer (even with no live subscribers) so MCP can read history.
-      this.buffer += String.fromCharCode(b);
+      const ch = String.fromCharCode(b);
+      this.buffer += ch;
+      if (this.head.length < HEAD_CAPTURE_BYTES) this.head += ch;
       this.totalBytes++;
       if (this.buffer.length > MAX_CONSOLE_BUFFER) {
         this.buffer = this.buffer.slice(this.buffer.length - MAX_CONSOLE_BUFFER);
@@ -68,6 +97,23 @@ export class ConsoleHub {
     const from = Math.max(0, cursor - bufferStart);
     const data = from < this.buffer.length ? this.buffer.slice(from) : '';
     return { data, cursor: this.totalBytes };
+  }
+
+  /**
+   * The session's opening plus its rolling tail.
+   *
+   * `gap` is exact rather than estimated: the tail begins at
+   * `totalBytes - buffer.length`, so it is true precisely when that start lies
+   * beyond the head we kept — i.e. when output in the middle was evicted.
+   */
+  readSession(): ConsoleSessionText {
+    const tailStart = this.totalBytes - this.buffer.length;
+    return {
+      head: this.head,
+      tail: this.buffer,
+      totalBytes: this.totalBytes,
+      gap: tailStart > this.head.length,
+    };
   }
 
   /** Attach a subscriber; returns an unsubscribe function. */

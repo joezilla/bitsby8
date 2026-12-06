@@ -224,6 +224,90 @@ export const openapiDefinition: Options = {
                 },
               },
             },
+            warnings: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Deterministic non-blocking advisories (e.g. the reset vector does not point into ROM). Always present.',
+            },
+            advisory: {
+              type: 'object',
+              description: 'Optional Jev-backed boot-readiness advisory. Present only when requested, enabled by the operator, and the call succeeded — absence means "no advice", not "no problems". These are model judgments, not facts: they never affect `ok` and must never gate an action.',
+              properties: {
+                findings: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      id: { type: 'string', example: 'console_reachable' },
+                      label: { type: 'string' },
+                      detail: { type: 'string' },
+                      probability: { type: 'number', description: 'Probability of the affirmative proposition (0..1). Around 0.5 means genuinely split.' },
+                      severity: { type: 'string', enum: ['info', 'warn'] },
+                    },
+                  },
+                },
+                bootReadiness: {
+                  type: 'object',
+                  nullable: true,
+                  properties: {
+                    score: { type: 'number', description: 'Fractional position across the ordered levels in `legend`.' },
+                    legend: { type: 'object', additionalProperties: { type: 'string' } },
+                    confidence: { type: 'number' },
+                  },
+                },
+                model: { type: 'string', example: 'jev-1.13.0' },
+                degraded: { type: 'boolean', description: 'Some evidence was unavailable (e.g. an unsaved profile has no startup-disk bindings to inspect).' },
+              },
+            },
+          },
+        },
+        InstancePostmortem: {
+          type: 'object',
+          description:
+            'A Jev-classified session outcome (advisory AI). This is a MODEL JUDGMENT, not an observation: treat `outcome` the way you would a colleague\'s opinion, with `confidence` and `probabilities` as how sure they were. Never gate an action on it.',
+          properties: {
+            id: { type: 'string' },
+            instanceId: { type: 'string' },
+            profileRef: { type: 'string', nullable: true },
+            outcome: {
+              type: 'string',
+              enum: [
+                'booted_cleanly',
+                'hung_during_boot',
+                'crashed_or_halted',
+                'disk_io_error',
+                'operator_aborted',
+                'no_meaningful_output',
+                'unclear',
+              ],
+              description: '`unclear` is the explicit no-match outcome — the transcript did not support a verdict.',
+            },
+            outcomeDescription: { type: 'string', description: 'What the outcome label means.' },
+            confidence: { type: 'number', description: 'How concentrated the choice distribution was (0..1). Not a measure of correctness.' },
+            probabilities: { type: 'object', additionalProperties: { type: 'number' } },
+            findings: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string', example: 'reached_prompt' },
+                  label: { type: 'string' },
+                  probability: { type: 'number', description: 'Probability the statement is true. Around 0.5 means genuinely split.' },
+                },
+              },
+            },
+            model: { type: 'string', example: 'jev-1.13.0' },
+            transcriptBytes: { type: 'integer' },
+            middleOmitted: {
+              type: 'boolean',
+              description: 'A middle chunk of the transcript was elided to fit the token budget. Usually costs a verdict nothing.',
+            },
+            bootOutputMissing: {
+              type: 'boolean',
+              description: 'The rolling console buffer had already evicted the START of the session, so any boot-related verdict was reached WITHOUT the boot output in evidence. This is the flag that should make a reader discount `hung_during_boot`.',
+            },
+            createdAt: { type: 'string', format: 'date-time' },
+            persisted: { type: 'boolean', description: 'False when the judgment was produced but deliberately not stored (transient instances leave no DB residue).' },
           },
         },
         InstanceSnapshot: {
