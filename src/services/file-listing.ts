@@ -13,14 +13,39 @@ export async function listDiskImages(deps: Dependencies): Promise<string[]> {
   }
 }
 
+/** One row of the disk-image listing, with its metadata summary. */
+export interface DiskImageDetails {
+  name: string;
+  size: number;
+  description: string;
+  notes: string;
+  /** Free-form tags (disk_tags). */
+  tags: string[];
+  /** Whether hardware requirements are recorded (disk_requirements). */
+  hasRequirements: boolean;
+  /** The most recent instance start with this image mounted, if any. */
+  lastRun: { profileRef: string; startedAt: string } | null;
+}
+
 export async function listDiskImagesWithDetails(
   deps: Dependencies
-): Promise<Array<{ name: string; size: number; description: string; notes: string }>> {
+): Promise<DiskImageDetails[]> {
   try {
     await fs.mkdir(deps.config.disksDir, { recursive: true });
     const files = await fs.readdir(deps.config.disksDir);
     const diskFiles = files.filter((file) => file.match(/\.(dsk|img|ima)$/i));
     const notesMap = await deps.database.getAllDiskNotes();
+    const tagsMap = await deps.database.getAllDiskTags();
+    const reqMap = await deps.database.getAllDiskRequirements();
+    const runMap = await deps.database.getLatestDiskRuns();
+    const meta = (file: string) => {
+      const run = runMap.get(file);
+      return {
+        tags: tagsMap.get(file) ?? [],
+        hasRequirements: reqMap.has(file),
+        lastRun: run ? { profileRef: run.profile_ref, startedAt: run.started_at } : null,
+      };
+    };
 
     const fileDetails = await Promise.all(
       diskFiles.map(async (file) => {
@@ -33,10 +58,11 @@ export async function listDiskImagesWithDetails(
             size: stats.size,
             description: note?.description || '',
             notes: note?.notes || '',
+            ...meta(file),
           };
         } catch (error) {
           console.error(`Error getting stats for ${file}:`, error);
-          return { name: file, size: 0, description: '', notes: '' };
+          return { name: file, size: 0, description: '', notes: '', ...meta(file) };
         }
       })
     );

@@ -30,6 +30,9 @@ fdcsds.config.json
 fdcsds.overrides.json
 fdcsds.overrides.json.bak.*
 fdcsds.overrides.json.tmp
+bitsby8.overrides.json
+bitsby8.overrides.json.bak.*
+bitsby8.overrides.json.tmp
 *.config
 !*.config.example
 
@@ -78,6 +81,10 @@ fdcplus.db
 fdcplus.db-journal
 fdcplus.db-wal
 fdcplus.db-shm
+bitsby8.db
+bitsby8.db-journal
+bitsby8.db-wal
+bitsby8.db-shm
 
 # BMAD / Claude tooling (local-only)
 _bmad/

@@ -818,6 +818,165 @@
           },
           "notes": {
             "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "cpm22",
+              "imsai"
+            ]
+          },
+          "hasRequirements": {
+            "type": "boolean",
+            "description": "True when hardware requirements are recorded."
+          },
+          "lastRun": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "profileRef": {
+                "type": "string",
+                "example": "imsai-cpm@1.0.0"
+              },
+              "startedAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "compat": {
+            "$ref": "#/components/schemas/DiskCompat"
+          },
+          "ranWithThisProfile": {
+            "type": "boolean",
+            "description": "Only with ?compatibleWith: the image has run under this profile name before."
+          }
+        }
+      },
+      "DiskRequirements": {
+        "type": "object",
+        "description": "Hardware an image needs: catalog cards by name (any version) with optional config pins, CPU kind, and minimum contiguous RAM.",
+        "properties": {
+          "cpuKind": {
+            "type": "string",
+            "enum": [
+              "i8080",
+              "z80"
+            ]
+          },
+          "minRamKB": {
+            "type": "integer",
+            "example": 48
+          },
+          "cards": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "example": "imsai-sio2"
+                },
+                "config": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "example": {
+                    "basePortA": 16
+                  }
+                },
+                "optional": {
+                  "type": "boolean"
+                },
+                "note": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "DiskCompat": {
+        "type": "object",
+        "description": "Deterministic match of an image's requirements against a machine profile. unknown = no requirements recorded.",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "compatible",
+              "partial",
+              "incompatible",
+              "unknown"
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "level": {
+                  "type": "string",
+                  "enum": [
+                    "ok",
+                    "warn",
+                    "error",
+                    "info"
+                  ]
+                },
+                "message": {
+                  "type": "string",
+                  "example": "imsai-sio2 (sio): basePortA is 0x02, image needs 0x10"
+                }
+              }
+            }
+          }
+        }
+      },
+      "DiskRun": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "drive": {
+            "type": "integer"
+          },
+          "profileRef": {
+            "type": "string",
+            "example": "imsai-cpm@1.0.0"
+          },
+          "instanceId": {
+            "type": "string"
+          },
+          "readonly": {
+            "type": "boolean"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "postmortem": {
+            "type": "object",
+            "nullable": true,
+            "description": "Linked Jev session postmortem — an advisory judgment, not a fact.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string",
+                "nullable": true
+              },
+              "confidence": {
+                "type": "number",
+                "nullable": true
+              }
+            }
           }
         }
       },
@@ -3390,6 +3549,232 @@
         }
       }
     },
+    "/api/instances/{id}/hardware": {
+      "get": {
+        "tags": [
+          "Instances"
+        ],
+        "summary": "A machine's hardware, for quick-tagging its disks",
+        "description": "CPU, contiguous RAM, and every card with its effective config and the keys worth pinning (ports/addresses), plus the disks currently mounted. Feeds the \"tag disks with this hardware\" action.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Hardware and mounted disks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "instanceId": {
+                      "type": "string"
+                    },
+                    "profileRef": {
+                      "type": "string"
+                    },
+                    "hardware": {
+                      "type": "object",
+                      "properties": {
+                        "cpuKind": {
+                          "type": "string"
+                        },
+                        "ramKB": {
+                          "type": "integer"
+                        },
+                        "cards": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string"
+                              },
+                              "config": {
+                                "type": "object",
+                                "additionalProperties": true
+                              },
+                              "suggestedPins": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "structural": {
+                                "type": "boolean",
+                                "description": "Memory/CPU board — covered by ramKB / cpuKind"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "disks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "drive": {
+                            "type": "integer"
+                          },
+                          "filename": {
+                            "type": "string"
+                          },
+                          "readonly": {
+                            "type": "boolean"
+                          },
+                          "dirty": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/instances/{id}/tag-disks": {
+      "post": {
+        "tags": [
+          "Instances"
+        ],
+        "summary": "Quick-tag disk images with this machine's hardware",
+        "description": "Records hardware requirements (and optional tags) on disk images — by default every image mounted in this machine. Pass `requirements` to save exactly that (e.g. a selection made in the UI), or `selection` to derive it from the machine; with neither, CPU, RAM and every non-memory card with its port/address pins are used. `mode` merge (default) keeps other requirements; replace overwrites.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "filenames": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "requirements": {
+                    "$ref": "#/components/schemas/DiskRequirements"
+                  },
+                  "selection": {
+                    "type": "object",
+                    "properties": {
+                      "includeCpu": {
+                        "type": "boolean"
+                      },
+                      "includeRam": {
+                        "type": "boolean"
+                      },
+                      "cardIds": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "pins": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "merge",
+                      "replace"
+                    ]
+                  },
+                  "addTags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What each image now records",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "filename": {
+                            "type": "string"
+                          },
+                          "requirements": {
+                            "$ref": "#/components/schemas/DiskRequirements"
+                          },
+                          "tags": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid requirements",
+            "selection or tags (nothing written)": null
+          },
+          "404": {
+            "description": "Instance or disk image not found"
+          },
+          "409": {
+            "description": "No disks mounted and none named"
+          }
+        }
+      }
+    },
     "/api/instances/{id}/start": {
       "post": {
         "tags": [
@@ -4151,7 +4536,38 @@
           "Images"
         ],
         "summary": "List disk images with details",
-        "description": "Returns all disk images with file size, description, and notes.",
+        "description": "Returns all disk images with file size, description, notes, tags, whether hardware requirements are recorded, and the last run. Optionally filter by tags and annotate with a compatibility verdict against a profile.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "tag",
+            "description": "Only images carrying ALL given tags (repeatable, case-insensitive)",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "in": "query",
+            "name": "compatibleWith",
+            "description": "Profile ref (name, name@version, or preset:<id>); adds `compat` and `ranWithThisProfile` to each row",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hideIncompatible",
+            "description": "With compatibleWith, drop images whose verdict is incompatible",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Detailed disk image list",
@@ -5401,6 +5817,563 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/images/tags": {
+      "get": {
+        "tags": [
+          "Images"
+        ],
+        "summary": "List all disk-image tags",
+        "description": "Every distinct tag in use, with how many images carry it (for filter chips).",
+        "responses": {
+          "200": {
+            "description": "Tags with counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "tag": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/images/{filename}/metadata": {
+      "get": {
+        "tags": [
+          "Images"
+        ],
+        "summary": "Get a disk image's metadata",
+        "description": "Tags, hardware requirements (null if none recorded), and run history.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "filename": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "requirements": {
+                      "nullable": true,
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/DiskRequirements"
+                        }
+                      ]
+                    },
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/DiskRun"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Disk image not found"
+          }
+        }
+      }
+    },
+    "/api/images/{filename}/tags": {
+      "put": {
+        "tags": [
+          "Images"
+        ],
+        "summary": "Replace a disk image's tags",
+        "description": "Tags are trimmed and de-duplicated case-insensitively. An empty list clears them.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "tags"
+                ],
+                "properties": {
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "example": [
+                      "cpm22",
+                      "imsai"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored tags",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid tags"
+          },
+          "404": {
+            "description": "Disk image not found"
+          }
+        }
+      }
+    },
+    "/api/images/{filename}/requirements": {
+      "put": {
+        "tags": [
+          "Images"
+        ],
+        "summary": "Set a disk image's hardware requirements",
+        "description": "Card names must exist in the Catalog and pinned keys must be in that card's config schema. Numeric pins accept 16 or \"0x10\".",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiskRequirements"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored (normalized) requirements",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "requirements": {
+                      "$ref": "#/components/schemas/DiskRequirements"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid requirements (see `errors`)"
+          },
+          "404": {
+            "description": "Disk image not found"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Images"
+        ],
+        "summary": "Clear a disk image's hardware requirements",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cleared"
+          }
+        }
+      }
+    },
+    "/api/images/{filename}/runs": {
+      "get": {
+        "tags": [
+          "Images"
+        ],
+        "summary": "List a disk image's run history",
+        "description": "Each instance start with this image mounted — which profile it ran with — newest first, with the linked postmortem verdict when one exists.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/DiskRun"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/images/{filename}/requirements/draft": {
+      "post": {
+        "tags": [
+          "Images"
+        ],
+        "summary": "Draft requirements from hardware",
+        "description": "Builds (does NOT save) a requirements draft from a recorded run (`runId`) or a profile (`profileRef`) — non-memory, non-CPU cards with their port/address config pinned. Prune it, then PUT /requirements.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "runId": {
+                    "type": "integer"
+                  },
+                  "profileRef": {
+                    "type": "string",
+                    "example": "imsai-cpm@1.0.0"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Draft requirements",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "requirements": {
+                      "$ref": "#/components/schemas/DiskRequirements"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Neither runId nor profileRef given"
+          },
+          "404": {
+            "description": "Run or profile not found"
+          },
+          "422": {
+            "description": "The run used an inline machine that cannot be re-resolved"
+          }
+        }
+      }
+    },
+    "/api/profiles/{id}/compatible-images": {
+      "get": {
+        "tags": [
+          "Profiles"
+        ],
+        "summary": "Rank disk images for a profile",
+        "description": "Every disk image with its compatibility verdict against this profile, sorted compatible → partial → unknown → incompatible; images that already ran with this profile come first within a group. Advisory — never blocks a choice.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "Profile ref (name, name@version, or preset:<id>)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ranked images",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "images": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "filename": {
+                            "type": "string"
+                          },
+                          "compat": {
+                            "$ref": "#/components/schemas/DiskCompat"
+                          },
+                          "ranWithThisProfile": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Profile not found"
+          }
+        }
+      }
+    },
+    "/api/images/export": {
+      "get": {
+        "tags": [
+          "Images"
+        ],
+        "summary": "Export disk images with their metadata as a zip",
+        "description": "A zip holding `disks/<filename>` for each image plus `bitsby8-disks.json`, a manifest with each image's description, notes, write policy, tags, hardware requirements and sha256. Run history, snapshots and profile bindings are not included: they belong to this installation.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "name",
+            "required": true,
+            "description": "Image filename (repeatable, up to 64)",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The archive",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No or invalid names"
+          },
+          "404": {
+            "description": "Disk image not found"
+          }
+        }
+      }
+    },
+    "/api/images/import": {
+      "post": {
+        "tags": [
+          "Images"
+        ],
+        "summary": "Import disk images from a zip",
+        "description": "Imports a bitsby8 disk archive (images + metadata), or a plain zip of .dsk/.img/.ima files (images only). Each image is size-checked, sniffed for disguised executables, and verified against the manifest's sha256. Requirements naming cards this Catalog lacks are dropped with a warning. Name clashes follow `onConflict`: rename (default, keeps both as `<name>-imported`), skip, or overwrite (refused for a mounted image).",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "onConflict",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "rename",
+                "skip",
+                "overwrite"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "archive"
+                ],
+                "properties": {
+                  "archive": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The .zip (max 64 MB)"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What was imported and what was skipped",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "withMetadata": {
+                      "type": "boolean"
+                    },
+                    "imported": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "filename": {
+                            "type": "string"
+                          },
+                          "originalFilename": {
+                            "type": "string"
+                          },
+                          "overwritten": {
+                            "type": "boolean"
+                          },
+                          "size": {
+                            "type": "integer"
+                          },
+                          "tags": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "hasRequirements": {
+                            "type": "boolean"
+                          },
+                          "warnings": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "skipped": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "filename": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a zip",
+            "bad manifest": null,
+            "or no disk images": null
+          },
+          "413": {
+            "description": "Archive too large"
           }
         }
       }

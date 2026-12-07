@@ -194,6 +194,63 @@ const POSTMORTEMS_DDL = `
   CREATE INDEX IF NOT EXISTS idx_instance_postmortems_instance ON instance_postmortems(instance_id);
 `;
 
+/** Per-image run-history cap. `disk_runs` grows by a row per mounted drive per
+ * instance start, forever, without it. */
+export const MAX_RUNS_PER_DISK = 50;
+
+/** A free-form tag on a disk image (case-insensitive, keyed by filename). */
+export interface DiskTagCount {
+  tag: string;
+  count: number;
+}
+
+/** One instance start with this image mounted: which hardware it ran with. */
+export interface DiskRunRecord {
+  id: number;
+  filename: string;
+  drive: number;
+  profile_ref: string;
+  instance_id: string;
+  readonly: number;
+  started_at: string;
+  postmortem_id: string | null;
+  /** Joined from instance_postmortems when the linked judgment still exists. */
+  postmortem_outcome?: string | null;
+  postmortem_confidence?: number | null;
+}
+
+/**
+ * Full, idempotent DDL for the disk-image metadata tables: free tags, hardware
+ * requirements (JSON `DiskRequirements`), and run history. Same double use as
+ * {@link POSTMORTEMS_DDL} — a migration AND a post-migration re-assert — because
+ * migration slots collide across branches.
+ */
+const DISK_META_DDL = `
+  CREATE TABLE IF NOT EXISTS disk_tags (
+    filename TEXT NOT NULL,
+    tag TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (filename, tag)
+  );
+  CREATE INDEX IF NOT EXISTS idx_disk_tags_tag ON disk_tags(tag);
+  CREATE TABLE IF NOT EXISTS disk_requirements (
+    filename TEXT PRIMARY KEY,
+    spec TEXT NOT NULL,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS disk_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT NOT NULL,
+    drive INTEGER NOT NULL,
+    profile_ref TEXT NOT NULL,
+    instance_id TEXT NOT NULL,
+    readonly INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    postmortem_id TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_disk_runs_file ON disk_runs(filename, started_at);
+  CREATE INDEX IF NOT EXISTS idx_disk_runs_instance ON disk_runs(instance_id, started_at);
+`;
+
 // Schema migrations, applied in order. Each runs inside a transaction.
 const MIGRATIONS: string[] = [
   // Migration 0: initial schema
@@ -379,6 +436,11 @@ const MIGRATIONS: string[] = [
   // transcript was elided; `boot_output_missing` records the serious case, that the
   // console buffer had already lost the session's start.
   POSTMORTEMS_DDL,
+
+  // Migration 14: disk-image metadata — free tags, hardware requirements (which
+  // catalog cards / config an image needs to boot), and run history (which
+  // profile each image actually ran with). Keyed by filename like disk_notes.
+  DISK_META_DDL,
 ];
 
 export class Database {
@@ -445,6 +507,7 @@ export class Database {
     // fail at the first query. Idempotent (`IF NOT EXISTS`), so this is a no-op on a
     // database that got it through the migration above.
     this.db.exec(POSTMORTEMS_DDL);
+    this.db.exec(DISK_META_DDL);
   }
 
   /**
@@ -1150,6 +1213,14 @@ export class Database {
              LIMIT ?
           )`
     ).run(rec.instance_id, rec.instance_id, MAX_POSTMORTEMS_PER_INSTANCE);
+    // Attach the judgment to the disk-run rows of this instance's latest start, so
+    // an image's history can show how that run went. Latest wins: the automatic
+    // stop-time postmortem supersedes an earlier on-demand one for the same run.
+    this.db!.prepare(
+      `UPDATE disk_runs SET postmortem_id = ?
+        WHERE instance_id = ?
+          AND started_at = (SELECT MAX(started_at) FROM disk_runs WHERE instance_id = ?)`
+    ).run(rec.id, rec.instance_id, rec.instance_id);
   }
 
   /** The most recent postmortem for an instance, or undefined. */
@@ -1176,6 +1247,171 @@ export class Database {
   async deleteInstancePostmortems(instanceId: string): Promise<void> {
     this.ensureInitialized();
     this.db!.prepare('DELETE FROM instance_postmortems WHERE instance_id = ?').run(instanceId);
+  }
+
+  // --- Disk-image metadata: tags, requirements, run history ---
+
+  async getDiskTags(filename: string): Promise<string[]> {
+    this.ensureInitialized();
+    return (this.db!.prepare('SELECT tag FROM disk_tags WHERE filename = ? ORDER BY tag COLLATE NOCASE')
+      .all(filename) as { tag: string }[]).map((r) => r.tag);
+  }
+
+  /** All tags keyed by filename, for the listing join. */
+  async getAllDiskTags(): Promise<Map<string, string[]>> {
+    this.ensureInitialized();
+    const rows = this.db!.prepare('SELECT filename, tag FROM disk_tags ORDER BY tag COLLATE NOCASE')
+      .all() as { filename: string; tag: string }[];
+    const out = new Map<string, string[]>();
+    for (const r of rows) {
+      const list = out.get(r.filename) ?? [];
+      list.push(r.tag);
+      out.set(r.filename, list);
+    }
+    return out;
+  }
+
+  /** Replace an image's tag set (an empty list clears it). */
+  async setDiskTags(filename: string, tags: string[]): Promise<void> {
+    this.ensureInitialized();
+    const tx = this.db!.transaction(() => {
+      this.db!.prepare('DELETE FROM disk_tags WHERE filename = ?').run(filename);
+      const ins = this.db!.prepare('INSERT OR IGNORE INTO disk_tags (filename, tag) VALUES (?, ?)');
+      for (const t of tags) ins.run(filename, t);
+    });
+    tx();
+  }
+
+  /** Every distinct tag with the number of images carrying it. */
+  async listDiskTagCounts(): Promise<DiskTagCount[]> {
+    this.ensureInitialized();
+    return this.db!.prepare(
+      `SELECT MIN(tag) AS tag, COUNT(*) AS count FROM disk_tags
+        GROUP BY tag COLLATE NOCASE ORDER BY tag COLLATE NOCASE`
+    ).all() as DiskTagCount[];
+  }
+
+  /** Raw requirements JSON for an image, or null when none recorded. */
+  async getDiskRequirements(filename: string): Promise<string | null> {
+    this.ensureInitialized();
+    const row = this.db!.prepare('SELECT spec FROM disk_requirements WHERE filename = ?').get(filename) as
+      | { spec: string }
+      | undefined;
+    return row?.spec ?? null;
+  }
+
+  async getAllDiskRequirements(): Promise<Map<string, string>> {
+    this.ensureInitialized();
+    const rows = this.db!.prepare('SELECT filename, spec FROM disk_requirements').all() as {
+      filename: string;
+      spec: string;
+    }[];
+    return new Map(rows.map((r) => [r.filename, r.spec]));
+  }
+
+  async setDiskRequirements(filename: string, spec: string): Promise<void> {
+    this.ensureInitialized();
+    this.db!.prepare(
+      `INSERT INTO disk_requirements (filename, spec, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(filename) DO UPDATE SET spec = excluded.spec, updated_at = CURRENT_TIMESTAMP`
+    ).run(filename, spec);
+  }
+
+  async deleteDiskRequirements(filename: string): Promise<void> {
+    this.ensureInitialized();
+    this.db!.prepare('DELETE FROM disk_requirements WHERE filename = ?').run(filename);
+  }
+
+  /** Record one instance start with this image mounted, pruning to MAX_RUNS_PER_DISK. */
+  async insertDiskRun(rec: Omit<DiskRunRecord, 'id' | 'postmortem_id' | 'postmortem_outcome' | 'postmortem_confidence'>): Promise<void> {
+    this.ensureInitialized();
+    this.db!.prepare(
+      `INSERT INTO disk_runs (filename, drive, profile_ref, instance_id, readonly, started_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(rec.filename, rec.drive, rec.profile_ref, rec.instance_id, rec.readonly, rec.started_at);
+    this.db!.prepare(
+      `DELETE FROM disk_runs
+        WHERE filename = ?
+          AND id NOT IN (
+            SELECT id FROM disk_runs WHERE filename = ? ORDER BY started_at DESC, id DESC LIMIT ?
+          )`
+    ).run(rec.filename, rec.filename, MAX_RUNS_PER_DISK);
+  }
+
+  /** An image's run history, newest first, with the linked postmortem's verdict. */
+  async listDiskRuns(filename: string): Promise<DiskRunRecord[]> {
+    this.ensureInitialized();
+    return this.db!.prepare(
+      `SELECT r.*, p.outcome AS postmortem_outcome, p.confidence AS postmortem_confidence
+         FROM disk_runs r LEFT JOIN instance_postmortems p ON p.id = r.postmortem_id
+        WHERE r.filename = ?
+        ORDER BY r.started_at DESC, r.id DESC`
+    ).all(filename) as DiskRunRecord[];
+  }
+
+  async getDiskRun(id: number): Promise<DiskRunRecord | undefined> {
+    this.ensureInitialized();
+    return this.db!.prepare('SELECT * FROM disk_runs WHERE id = ?').get(id) as DiskRunRecord | undefined;
+  }
+
+  /** Latest run per image (for the listing), keyed by filename. */
+  async getLatestDiskRuns(): Promise<Map<string, DiskRunRecord>> {
+    this.ensureInitialized();
+    const rows = this.db!.prepare(
+      `SELECT r.* FROM disk_runs r
+        WHERE r.id = (SELECT id FROM disk_runs r2 WHERE r2.filename = r.filename
+                       ORDER BY started_at DESC, id DESC LIMIT 1)`
+    ).all() as DiskRunRecord[];
+    return new Map(rows.map((r) => [r.filename, r]));
+  }
+
+  /** Distinct images that have run under a profile name (any version). */
+  async listDisksRunWithProfile(profileName: string): Promise<Set<string>> {
+    this.ensureInitialized();
+    const rows = this.db!.prepare(
+      `SELECT DISTINCT filename FROM disk_runs WHERE profile_ref = ? OR profile_ref LIKE ? ESCAPE '\\'`
+    ).all(profileName, `${profileName.replace(/[\\%_]/g, (c) => '\\' + c)}@%`) as { filename: string }[];
+    return new Set(rows.map((r) => r.filename));
+  }
+
+  /** Move all metadata (tags, requirements, runs) when an image is renamed. */
+  async renameDiskMetadata(oldFilename: string, newFilename: string): Promise<void> {
+    this.ensureInitialized();
+    const tx = this.db!.transaction(() => {
+      this.db!.prepare('UPDATE disk_tags SET filename = ? WHERE filename = ?').run(newFilename, oldFilename);
+      this.db!.prepare(
+        'UPDATE disk_requirements SET filename = ?, updated_at = CURRENT_TIMESTAMP WHERE filename = ?'
+      ).run(newFilename, oldFilename);
+      this.db!.prepare('UPDATE disk_runs SET filename = ? WHERE filename = ?').run(newFilename, oldFilename);
+    });
+    tx();
+  }
+
+  /** Drop all metadata for a deleted image. */
+  async deleteDiskMetadata(filename: string): Promise<void> {
+    this.ensureInitialized();
+    const tx = this.db!.transaction(() => {
+      this.db!.prepare('DELETE FROM disk_tags WHERE filename = ?').run(filename);
+      this.db!.prepare('DELETE FROM disk_requirements WHERE filename = ?').run(filename);
+      this.db!.prepare('DELETE FROM disk_runs WHERE filename = ?').run(filename);
+    });
+    tx();
+  }
+
+  /** Copy descriptive metadata (tags, requirements) to a clone. Run history is
+   *  NOT copied: the clone has never run. */
+  async copyDiskMetadata(fromFilename: string, toFilename: string): Promise<void> {
+    this.ensureInitialized();
+    const tx = this.db!.transaction(() => {
+      this.db!.prepare(
+        'INSERT OR IGNORE INTO disk_tags (filename, tag) SELECT ?, tag FROM disk_tags WHERE filename = ?'
+      ).run(toFilename, fromFilename);
+      this.db!.prepare(
+        `INSERT OR REPLACE INTO disk_requirements (filename, spec, updated_at)
+         SELECT ?, spec, CURRENT_TIMESTAMP FROM disk_requirements WHERE filename = ?`
+      ).run(toFilename, fromFilename);
+    });
+    tx();
   }
 
   isInitialized(): boolean {

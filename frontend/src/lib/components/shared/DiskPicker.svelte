@@ -11,26 +11,43 @@
   import Input from './Input.svelte';
   import Button from './Button.svelte';
   import EmptyState from './EmptyState.svelte';
-  import type { DiskImageInfo } from '$lib/types/api';
+  import Icon from './Icon.svelte';
+  import CompatBadge from '$lib/components/disks/CompatBadge.svelte';
+  import type { DiskImageInfo, RankedImage } from '$lib/types/api';
 
   interface Props {
     title: string;
     /** Small caption beside the title (e.g. the machine or client name). */
     hint?: string;
+    /** When set, images are ranked by compatibility with this machine profile
+     *  (compatible → partial → unknown → incompatible). Advisory: every image
+     *  stays pickable. */
+    profileRef?: string;
     onPick: (filename: string) => void;
     onClose: () => void;
   }
-  let { title, hint, onPick, onClose }: Props = $props();
+  let { title, hint, profileRef, onPick, onClose }: Props = $props();
+
+  let ranking = $state<Map<string, { rank: number; info: RankedImage }> | null>(null);
 
   let images = $state<DiskImageInfo[]>([]);
   let loading = $state(true);
   let filter = $state('');
 
-  const filtered = $derived(
-    filter
-      ? images.filter((i) => i.name.toLowerCase().includes(filter.toLowerCase()))
-      : images,
-  );
+  const filtered = $derived.by(() => {
+    const q = filter.toLowerCase();
+    const hits = q
+      ? images.filter(
+          (i) =>
+            i.name.toLowerCase().includes(q) ||
+            (i.description ?? '').toLowerCase().includes(q) ||
+            (i.tags ?? []).some((t) => t.toLowerCase().includes(q)),
+        )
+      : images;
+    if (!ranking) return hits;
+    const r = ranking;
+    return [...hits].sort((a, b) => (r.get(a.name)?.rank ?? 1e9) - (r.get(b.name)?.rank ?? 1e9));
+  });
 
   function formatSize(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
@@ -40,7 +57,13 @@
 
   onMount(async () => {
     try {
-      images = (await api.listImagesDetailed()).images;
+      const [list, ranked] = await Promise.all([
+        api.listImagesDetailed(),
+        // A broken or missing profile must not stop the picker from working.
+        profileRef ? api.rankImagesForProfile(profileRef).catch(() => null) : Promise.resolve(null),
+      ]);
+      images = list.images;
+      if (ranked) ranking = new Map(ranked.images.map((info, rank) => [info.filename, { rank, info }]));
     } catch (err) {
       showToast((err as Error).message, 'error');
     } finally {
@@ -50,7 +73,12 @@
 </script>
 
 <Modal {title} {hint} icon="album" size="md" {onClose}>
-  <Input variant="search" placeholder="Filter images…" bind:value={filter} />
+  <Input variant="search" placeholder="Filter by name, description or tag…" bind:value={filter} />
+  {#if ranking}
+    <div class="picker-note">
+      Sorted by fit with this machine's hardware. Hover a badge for details. You can still pick any image.
+    </div>
+  {/if}
   <div class="picker-list">
     {#if loading}
       <EmptyState loading compact>Loading images…</EmptyState>
@@ -60,8 +88,23 @@
       </EmptyState>
     {:else}
       {#each filtered as img (img.name)}
-        <button type="button" class="picker-row" onclick={() => onPick(img.name)}>
-          <span class="picker-name fdc-mono">{img.name}</span>
+        {@const ranked = ranking?.get(img.name)?.info}
+        <button type="button" class="picker-row" class:dim={ranked?.compat.status === 'incompatible'} onclick={() => onPick(img.name)}>
+          <span class="picker-main">
+            <span class="picker-name fdc-mono">{img.name}</span>
+            {#if img.description || (img.tags?.length ?? 0) > 0}
+              <span class="picker-sub">
+                {#each img.tags ?? [] as t (t)}<span class="picker-tag">{t}</span>{/each}
+                {#if img.description}<span class="picker-desc">{img.description}</span>{/if}
+              </span>
+            {/if}
+          </span>
+          {#if ranked}
+            {#if ranked.ranWithThisProfile}
+              <span class="picker-ran" title="Has run with this profile before"><Icon name="history" size={14} /></span>
+            {/if}
+            <CompatBadge compat={ranked.compat} />
+          {/if}
           <span class="picker-size fdc-mono">{formatSize(img.size)}</span>
         </button>
       {/each}
@@ -101,6 +144,47 @@
   }
   .picker-row:hover {
     background: color-mix(in oklab, var(--fg-1) 6%, transparent);
+  }
+  .picker-row.dim .picker-main {
+    opacity: 0.6;
+  }
+  .picker-note {
+    font: var(--text-body-sm);
+    color: var(--fg-3);
+  }
+  .picker-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+  }
+  .picker-sub {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .picker-tag {
+    flex: 0 0 auto;
+    padding: 0 6px;
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-full);
+    font: var(--text-label);
+    font-size: 10px;
+    color: var(--fg-2);
+  }
+  .picker-desc {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font: var(--text-body-sm);
+    color: var(--fg-3);
+  }
+  .picker-ran {
+    display: inline-flex;
+    color: var(--fg-3);
   }
   .picker-name {
     font-size: 12px;

@@ -12,6 +12,7 @@
   import Sparkline from '$lib/components/machines/Sparkline.svelte';
   import InstanceConsole from '$lib/components/machines/InstanceConsole.svelte';
   import SnapshotsModal from '$lib/components/machines/SnapshotsModal.svelte';
+  import TagFromMachineModal from '$lib/components/disks/TagFromMachineModal.svelte';
   import MonitorPanel from '$lib/components/machines/MonitorPanel.svelte';
   import RunView from '$lib/components/machines/RunView.svelte';
 
@@ -42,6 +43,7 @@
   let loading = $state(true);
   let consoleFor = $state<InstanceStatus | null>(null);
   let snapshotsFor = $state<InstanceStatus | null>(null);
+  let taggingFor = $state<InstanceStatus | null>(null);
   let monitorFor = $state<InstanceStatus | null>(null);
   // Jev session postmortems, keyed by instance id. Fetched lazily per instance —
   // a 404 just means "not analysed", so it is swallowed rather than surfaced.
@@ -400,6 +402,9 @@
             {#if i.disks.length}
               <Button variant="ghost" size="sm" icon="photo_camera" onclick={() => (snapshotsFor = i)}>Snapshots</Button>
             {/if}
+            {#if i.status === 'running' && i.disks.length}
+              <Button variant="ghost" size="sm" icon="sell" onclick={() => (taggingFor = i)}>Tag disks</Button>
+            {/if}
             {#if pmEnabled}
               <Button variant="ghost" size="sm" icon="psychology" onclick={() => analyzeSession(i)}>
                 Analyse session
@@ -456,6 +461,10 @@
 
 {#if consoleFor}
   <InstanceConsole instanceId={consoleFor.id} title={consoleFor.profileRef} onClose={() => (consoleFor = null)} />
+{/if}
+
+{#if taggingFor}
+  <TagFromMachineModal instanceId={taggingFor.id} title={taggingFor.profileRef} onClose={() => (taggingFor = null)} />
 {/if}
 
 {#if snapshotsFor}

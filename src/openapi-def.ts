@@ -389,6 +389,77 @@ export const openapiDefinition: Options = {
             size: { type: 'integer', example: 337568 },
             description: { type: 'string' },
             notes: { type: 'string' },
+            tags: { type: 'array', items: { type: 'string' }, example: ['cpm22', 'imsai'] },
+            hasRequirements: { type: 'boolean', description: 'True when hardware requirements are recorded.' },
+            lastRun: {
+              type: 'object',
+              nullable: true,
+              properties: {
+                profileRef: { type: 'string', example: 'imsai-cpm@1.0.0' },
+                startedAt: { type: 'string', format: 'date-time' },
+              },
+            },
+            compat: { $ref: '#/components/schemas/DiskCompat' },
+            ranWithThisProfile: { type: 'boolean', description: 'Only with ?compatibleWith: the image has run under this profile name before.' },
+          },
+        },
+        DiskRequirements: {
+          type: 'object',
+          description: 'Hardware an image needs: catalog cards by name (any version) with optional config pins, CPU kind, and minimum contiguous RAM.',
+          properties: {
+            cpuKind: { type: 'string', enum: ['i8080', 'z80'] },
+            minRamKB: { type: 'integer', example: 48 },
+            cards: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['name'],
+                properties: {
+                  name: { type: 'string', example: 'imsai-sio2' },
+                  config: { type: 'object', additionalProperties: true, example: { basePortA: 16 } },
+                  optional: { type: 'boolean' },
+                  note: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        DiskCompat: {
+          type: 'object',
+          description: 'Deterministic match of an image\'s requirements against a machine profile. unknown = no requirements recorded.',
+          properties: {
+            status: { type: 'string', enum: ['compatible', 'partial', 'incompatible', 'unknown'] },
+            reasons: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  level: { type: 'string', enum: ['ok', 'warn', 'error', 'info'] },
+                  message: { type: 'string', example: 'imsai-sio2 (sio): basePortA is 0x02, image needs 0x10' },
+                },
+              },
+            },
+          },
+        },
+        DiskRun: {
+          type: 'object',
+          properties: {
+            id: { type: 'integer' },
+            drive: { type: 'integer' },
+            profileRef: { type: 'string', example: 'imsai-cpm@1.0.0' },
+            instanceId: { type: 'string' },
+            readonly: { type: 'boolean' },
+            startedAt: { type: 'string', format: 'date-time' },
+            postmortem: {
+              type: 'object',
+              nullable: true,
+              description: 'Linked Jev session postmortem — an advisory judgment, not a fact.',
+              properties: {
+                id: { type: 'string' },
+                outcome: { type: 'string', nullable: true },
+                confidence: { type: 'number', nullable: true },
+              },
+            },
           },
         },
         Snapshot: {

@@ -257,6 +257,19 @@ describe('InstanceManager startup disks (profile_disks)', () => {
     expect(getClientMountRegistry().forClient(info.clientId).size).toBe(0);
   });
 
+  test('a launch records which images ran with which profile (disk run history)', async () => {
+    const { deps } = await depsWithDisks();
+    await deps.database.setProfileDisk('mach', 0, 'boot.dsk', true);
+    const im = new InstanceManager(deps);
+    const info = await im.createTransient(profile, 'mach@1.0.0');
+    // Recording is fire-and-forget; let it settle.
+    await new Promise((r) => setImmediate(r));
+    const runs = await deps.database.listDiskRuns('boot.dsk');
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ drive: 0, profile_ref: 'mach@1.0.0', instance_id: info.id, readonly: 1 });
+    await im.destroy(info.id);
+  });
+
   test('a preset/inline machine gets no startup-disk overrides', async () => {
     const { deps } = await depsWithDisks();
     await deps.database.setProfileDisk('mach', 0, 'boot.dsk', false);

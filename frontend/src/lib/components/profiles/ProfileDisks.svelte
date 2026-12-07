@@ -98,6 +98,7 @@
   <DiskPicker
     title="Startup disk · Drive {pickerDrive}"
     hint={profileId}
+    profileRef={profileId}
     onPick={(f) => mount(pickerDrive!, f)}
     onClose={() => (pickerDrive = null)}
   />

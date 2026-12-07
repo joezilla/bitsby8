@@ -32,6 +32,8 @@ import { registerSerialRoutes } from './routes/serial';
 import { registerDiskServingRoutes } from './routes/disk-serving';
 import { registerDriveRoutes } from './routes/drives';
 import { registerImageRoutes } from './routes/images';
+import { registerDiskMetadataRoutes } from './routes/disk-metadata';
+import { registerDiskArchiveRoutes } from './routes/disk-archive';
 import { registerSnapshotRoutes } from './routes/snapshots';
 import { registerCatalogRoutes } from './routes/catalog';
 import { registerInstanceRoutes } from './routes/instances';
@@ -188,6 +190,8 @@ export class WebServer {
     registerSerialRoutes(router, this.deps);
     registerDiskServingRoutes(router, this.deps);
     registerDriveRoutes(router, this.deps);
+    registerDiskArchiveRoutes(router, this.deps);
+    registerDiskMetadataRoutes(router, this.deps);
     registerImageRoutes(router, this.deps);
     registerSnapshotRoutes(router, this.deps);
     registerCatalogRoutes(router, this.deps);

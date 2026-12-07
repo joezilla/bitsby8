@@ -6,7 +6,9 @@ import * as fs from 'fs/promises';
 import { existsSync } from 'fs';
 import { Dependencies } from '../types';
 import { safeResolvePath, safeErrorMessage } from '../utils/safe-path';
-import { listDiskImages, listDiskImagesWithDetails } from '../services/file-listing';
+import { listDiskImages } from '../services/file-listing';
+import { listDiskImagesFiltered } from '../services/disk-metadata-service';
+import { ServiceError } from '../services/service-error';
 import {
   MAX_DISK_IMAGE_SIZE,
   isAllowedDiskImageExtension,
@@ -14,8 +16,7 @@ import {
 } from '../utils/disk-image-validation';
 import { MAX_DRIVES } from '../protocol';
 import { CpmFilesystem, paramsForFormat, inferFormatFromSize } from '../cpm-filesystem';
-import { deleteSnapshotsForDisk, renameSnapshotsForDisk } from '../services/disk-snapshots';
-import { getClientMountRegistry } from '../client-mount-registry';
+import { cascadeDiskDelete, cascadeDiskRename, cascadeDiskClone } from '../services/disk-lifecycle';
 
 export function registerImageRoutes(router: Router, deps: Dependencies): void {
   /**
@@ -59,7 +60,24 @@ export function registerImageRoutes(router: Router, deps: Dependencies): void {
    *   get:
    *     tags: [Images]
    *     summary: List disk images with details
-   *     description: Returns all disk images with file size, description, and notes.
+   *     description: Returns all disk images with file size, description, notes, tags, whether hardware requirements are recorded, and the last run. Optionally filter by tags and annotate with a compatibility verdict against a profile.
+   *     parameters:
+   *       - in: query
+   *         name: tag
+   *         description: Only images carrying ALL given tags (repeatable, case-insensitive)
+   *         schema:
+   *           type: array
+   *           items: { type: string }
+   *         style: form
+   *         explode: true
+   *       - in: query
+   *         name: compatibleWith
+   *         description: Profile ref (name, name@version, or preset:<id>); adds `compat` and `ranWithThisProfile` to each row
+   *         schema: { type: string }
+   *       - in: query
+   *         name: hideIncompatible
+   *         description: With compatibleWith, drop images whose verdict is incompatible
+   *         schema: { type: boolean }
    *     responses:
    *       200:
    *         description: Detailed disk image list
@@ -79,11 +97,20 @@ export function registerImageRoutes(router: Router, deps: Dependencies): void {
    *             schema:
    *               $ref: '#/components/schemas/ErrorResponse'
    */
-  router.get('/api/images/details', async (_req: Request, res: Response): Promise<void> => {
+  router.get('/api/images/details', async (req: Request, res: Response): Promise<void> => {
     try {
-      const images = await listDiskImagesWithDetails(deps);
+      const rawTags = req.query.tag;
+      const tags = (Array.isArray(rawTags) ? rawTags : rawTags !== undefined ? [rawTags] : [])
+        .filter((t): t is string => typeof t === 'string');
+      const compatibleWith = typeof req.query.compatibleWith === 'string' ? req.query.compatibleWith : undefined;
+      const hideIncompatible = req.query.hideIncompatible === 'true' || req.query.hideIncompatible === '1';
+      const images = await listDiskImagesFiltered(deps, { tags, compatibleWith, hideIncompatible });
       res.json({ images });
     } catch (error) {
+      if (error instanceof ServiceError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
       res.status(500).json({ error: safeErrorMessage(error) });
     }
   });
@@ -284,6 +311,7 @@ export function registerImageRoutes(router: Router, deps: Dependencies): void {
 
       // Copy the file
       await fs.copyFile(sourcePath, newPath);
+      await cascadeDiskClone(deps, filename, newFilename);
 
       res.json({ success: true, filename: newFilename });
     } catch (error) {
@@ -578,26 +606,8 @@ export function registerImageRoutes(router: Router, deps: Dependencies): void {
       // Delete the file
       await fs.unlink(filePath);
 
-      // Also delete notes from database
-      await deps.database.deleteDiskNote(filename);
-
-      // Drop any snapshots of this image so they don't orphan.
-      await deleteSnapshotsForDisk(deps, filename);
-
-      // Drop any per-image write policy.
-      await deps.database.deleteDiskPolicy(filename);
-
-      // Drop any persistent per-client splinters forked from this image.
-      const splinterPaths = await deps.database.deleteClientSplintersForBase(filename);
-      await Promise.all(splinterPaths.map((p) => fs.unlink(p).catch(() => { /* best-effort */ })));
-
-      // Drop any per-client drive-bay overrides pointing at this image, in the
-      // DB and the in-memory registry, then re-sync live sessions.
-      await deps.database.deleteClientMountsForBase(filename);
-      getClientMountRegistry().clearByBasename(filename);
-      // Drop any profile startup-disk bindings pointing at this image.
-      await deps.database.deleteProfileDisksForBase(filename);
-      await deps.connectionManager?.syncAll();
+      // Drop every per-image row and in-memory binding (shared with MCP).
+      await cascadeDiskDelete(deps, filename);
 
       res.json({ success: true, filename });
     } catch (error) {
@@ -831,24 +841,8 @@ export function registerImageRoutes(router: Router, deps: Dependencies): void {
 
       await fs.rename(sourcePath, destPath);
 
-      // Migrate the notes record (no-op if no row existed).
-      await deps.database.renameDiskNote(filename, newFilename);
-
-      // Keep snapshots attached to the renamed image.
-      await renameSnapshotsForDisk(deps, filename, newFilename);
-
-      // Keep the per-image write policy attached to the renamed image.
-      await deps.database.renameDiskPolicy(filename, newFilename);
-
-      // Keep persistent client splinters attached (content unchanged by rename).
-      await deps.database.renameClientSplintersBase(filename, newFilename);
-
-      // Keep per-client drive-bay overrides attached to the renamed image.
-      await deps.database.renameClientMountsBase(filename, newFilename);
-      getClientMountRegistry().renameByBasename(filename, destPath);
-      // Keep profile startup-disk bindings attached to the renamed image.
-      await deps.database.renameProfileDisksBase(filename, newFilename);
-      await deps.connectionManager?.syncAll();
+      // Re-key every per-image row and in-memory binding (shared with MCP).
+      await cascadeDiskRename(deps, filename, newFilename, destPath);
 
       res.json({ success: true, filename: newFilename });
     } catch (error) {

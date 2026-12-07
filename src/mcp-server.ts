@@ -30,6 +30,8 @@ import {
   readInstanceConsole,
   runInstanceCommand,
   analyzeInstanceSession,
+  getInstanceHardware,
+  tagDisksFromInstance,
 } from './services/instance-service';
 import {
   snapshotInstance,
@@ -55,12 +57,23 @@ import { validateProfile, autoAssign } from './services/collision-validator';
 import { profileNameOf } from './services/profile-disk-service';
 import { enableDiskServing, disableDiskServing, broadcastStatus } from './services/disk-serving';
 import { listDiskImagesWithDetails, listCassettesWithDetails } from './services/file-listing';
+import {
+  listDiskImagesFiltered,
+  getDiskMetadata,
+  setDiskTags,
+  setDiskRequirements,
+  clearDiskRequirements,
+  draftRequirementsFromRun,
+  draftRequirementsFromProfile,
+  rankImagesForProfile,
+} from './services/disk-metadata-service';
 import { startRawReplay, startXmodemSend, cancelActiveTransfer } from './services/transfer';
 import { LineEnding } from './replay-engine';
 import { encodeConsoleInput } from './services/console-input';
 import { safeResolvePath } from './utils/safe-path';
 import { isDiskMounted } from './utils/drive-status';
-import { getClientMountRegistry } from './client-mount-registry';
+import { cascadeDiskDelete, cascadeDiskClone } from './services/disk-lifecycle';
+import { exportDiskArchive, importDiskArchive } from './services/disk-archive-service';
 import { getMultiClientSettings, applyMultiClientSettings } from './services/multi-client-settings';
 import { getKeyboardSettings, applyKeyboardSettings } from './services/keyboard-settings';
 import {
@@ -77,7 +90,6 @@ import {
   listSnapshots,
   rollbackSnapshot,
   deleteSnapshot,
-  deleteSnapshotsForDisk,
 } from './services/disk-snapshots';
 import {
   DISK_IMAGE_EXTENSIONS,
@@ -450,10 +462,15 @@ export function createMcpServer(deps: Dependencies): McpServer {
 
   server.tool(
     'list_disk_images',
-    'List all available disk image files with sizes, descriptions, and notes',
-    async () => {
+    'List all available disk image files with sizes, descriptions, notes, tags, whether hardware requirements are recorded, and the last run. Optionally filter by tags (all must match) and annotate each image with a compatibility verdict against a machine profile.',
+    {
+      tags: z.array(z.string()).optional().describe('Only images carrying ALL of these tags (case-insensitive)'),
+      compatibleWith: z.string().optional().describe('Profile ref (name, name@version, or preset:<id>); adds a deterministic compat verdict {status, reasons} to each image'),
+      hideIncompatible: z.boolean().optional().describe('With compatibleWith, drop images whose verdict is incompatible'),
+    },
+    async ({ tags, compatibleWith, hideIncompatible }) => {
       try {
-        const images = await listDiskImagesWithDetails(deps);
+        const images = await listDiskImagesFiltered(deps, { tags, compatibleWith, hideIncompatible });
         return { content: [{ type: 'text', text: JSON.stringify(images, null, 2) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
@@ -626,6 +643,7 @@ export function createMcpServer(deps: Dependencies): McpServer {
 
         const destPath = path.join(deps.config.disksDir, cloneName);
         await fs.copyFile(sourcePath, destPath);
+        await cascadeDiskClone(deps, filename, cloneName);
 
         return {
           content: [{
@@ -672,23 +690,9 @@ export function createMcpServer(deps: Dependencies): McpServer {
 
         await fs.unlink(filePath);
 
-        // Clean up database notes
-        await deps.database.deleteDiskNote(filename);
-
-        // Drop any snapshots of this image so they don't orphan.
-        await deleteSnapshotsForDisk(deps, filename);
-
-        // Drop any per-image write policy.
-        await deps.database.deleteDiskPolicy(filename);
-
-        // Drop any persistent per-client splinters forked from this image.
-        const splinterPaths = await deps.database.deleteClientSplintersForBase(filename);
-        await Promise.all(splinterPaths.map((p) => fs.unlink(p).catch(() => { /* best-effort */ })));
-
-        // Drop any per-client drive-bay overrides pointing at this image.
-        await deps.database.deleteClientMountsForBase(filename);
-        getClientMountRegistry().clearByBasename(filename);
-        await deps.connectionManager?.syncAll();
+        // Drop every per-image row and in-memory binding (shared with REST —
+        // this used to miss profile startup-disk bindings).
+        await cascadeDiskDelete(deps, filename);
 
         return {
           content: [{
@@ -1169,6 +1173,153 @@ export function createMcpServer(deps: Dependencies): McpServer {
         };
       } catch (error) {
         return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
+      }
+    }
+  );
+
+  // ===========================================================================
+  // Disk-image metadata: tags, hardware requirements, run history, matching
+  // ===========================================================================
+
+  const mcpOk = (v: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(v, null, 2) }] });
+  const mcpErr = (error: unknown) => ({
+    content: [{ type: 'text' as const, text: `Error: ${(error as Error).message}` }],
+    isError: true,
+  });
+
+  const cardRequirementSchema = z.object({
+    name: z.string().describe('Catalog card name, any version (e.g. imsai-sio2)'),
+    config: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])).optional()
+      .describe('Config pins the image depends on, e.g. {"basePortA": 16} or {"basePortA": "0x10"}'),
+    optional: z.boolean().optional().describe('Nice-to-have: missing it is a partial match, not incompatible'),
+    note: z.string().optional(),
+  });
+
+  server.tool(
+    'get_disk_metadata',
+    'Get a disk image\'s tags, hardware requirements (catalog cards + config pins, CPU, min RAM; null if none recorded), and run history (which machine profile it ran with, with any linked postmortem verdict — advisory, not fact).',
+    { filename: z.string().describe('Disk image filename') },
+    async ({ filename }) => {
+      try {
+        return mcpOk(await getDiskMetadata(deps, filename));
+      } catch (error) {
+        return mcpErr(error);
+      }
+    }
+  );
+
+  server.tool(
+    'set_disk_tags',
+    'Replace a disk image\'s free-form tags (trimmed, de-duplicated case-insensitively; an empty list clears them).',
+    {
+      filename: z.string().describe('Disk image filename'),
+      tags: z.array(z.string()).describe('The complete tag set, e.g. ["cpm22", "imsai", "games"]'),
+    },
+    async ({ filename, tags }) => {
+      try {
+        return mcpOk({ filename, tags: await setDiskTags(deps, filename, tags) });
+      } catch (error) {
+        return mcpErr(error);
+      }
+    }
+  );
+
+  server.tool(
+    'set_disk_requirements',
+    'Record the hardware a disk image needs to boot, in Machine Profile terms: catalog cards by name with optional config pins (e.g. imsai-sio2 with basePortA=0x10), CPU kind, and minimum contiguous RAM. Card names and pin keys are validated against the Catalog. Pass clear=true to remove requirements. Use draft_disk_requirements to start from a profile or a recorded run.',
+    {
+      filename: z.string().describe('Disk image filename'),
+      cpuKind: z.enum(['i8080', 'z80']).optional(),
+      minRamKB: z.number().int().optional().describe('Minimum contiguous RAM from 0000H, in KB'),
+      cards: z.array(cardRequirementSchema).optional(),
+      clear: z.boolean().optional().describe('Remove the requirements instead of setting them'),
+    },
+    async ({ filename, cpuKind, minRamKB, cards, clear }) => {
+      try {
+        if (clear) {
+          await clearDiskRequirements(deps, filename);
+          return mcpOk({ filename, requirements: null });
+        }
+        return mcpOk({
+          filename,
+          requirements: await setDiskRequirements(deps, filename, { cpuKind, minRamKB, cards: cards ?? [] }),
+        });
+      } catch (error) {
+        return mcpErr(error);
+      }
+    }
+  );
+
+  server.tool(
+    'draft_disk_requirements',
+    'Draft (do NOT save) hardware requirements for a disk image from a recorded run (runId, from get_disk_metadata) or a profile ref: non-memory, non-CPU cards with their port/address config pinned, plus CPU and contiguous RAM. Prune it, then call set_disk_requirements.',
+    {
+      filename: z.string().describe('Disk image filename'),
+      runId: z.number().int().optional().describe('A run id from this image\'s history'),
+      profileRef: z.string().optional().describe('Profile ref (name, name@version, or preset:<id>)'),
+    },
+    async ({ filename, runId, profileRef }) => {
+      try {
+        if (runId !== undefined) return mcpOk({ requirements: await draftRequirementsFromRun(deps, filename, runId) });
+        if (profileRef) return mcpOk({ requirements: await draftRequirementsFromProfile(deps, profileRef) });
+        throw new Error('runId or profileRef is required');
+      } catch (error) {
+        return mcpErr(error);
+      }
+    }
+  );
+
+  server.tool(
+    'export_disk_archive',
+    'Export disk images with their metadata (description, notes, write policy, tags, hardware requirements, sha256) as a base64-encoded zip: disks/<filename> plus bitsby8-disks.json. Run history and profile bindings are not included.',
+    {
+      filenames: z.array(z.string()).min(1).max(64).describe('Disk image filenames to export'),
+    },
+    async ({ filenames }) => {
+      try {
+        const { zip, manifest } = await exportDiskArchive(deps, filenames);
+        return mcpOk({
+          bytes: zip.length,
+          images: manifest.images.map((i) => ({ filename: i.filename, size: i.size, tags: i.tags })),
+          zipBase64: Buffer.from(zip).toString('base64'),
+        });
+      } catch (error) {
+        return mcpErr(error);
+      }
+    }
+  );
+
+  server.tool(
+    'import_disk_archive',
+    'Import disk images from a base64-encoded zip: a bitsby8 disk archive (images + metadata) or a plain zip of .dsk/.img/.ima files. Images are size-checked, sniffed and checksum-verified; requirements naming cards this Catalog lacks are dropped with a warning. onConflict: rename (default, keeps both), skip, or overwrite (refused when mounted).',
+    {
+      zipBase64: z.string().describe('Base64-encoded .zip'),
+      onConflict: z.enum(['rename', 'skip', 'overwrite']).optional(),
+    },
+    async ({ zipBase64, onConflict }) => {
+      try {
+        const stripped = zipBase64.replace(/\s/g, '');
+        if (!stripped || !/^[A-Za-z0-9+/]+={0,2}$/.test(stripped)) throw new Error('Invalid base64 data');
+        return mcpOk(await importDiskArchive(deps, new Uint8Array(Buffer.from(stripped, 'base64')), { onConflict }));
+      } catch (error) {
+        return mcpErr(error);
+      }
+    }
+  );
+
+  server.tool(
+    'find_disk_images_for_profile',
+    'Rank every disk image against a machine profile: compatible → partial → unknown (no requirements recorded) → incompatible, with a reason per requirement (e.g. "imsai-sio2 (sio): basePortA is 0x02, image needs 0x10"). Images that already ran with this profile come first within each group. Deterministic and advisory — never blocks mounting.',
+    {
+      profileRef: z.string().describe('Profile ref (name, name@version, or preset:<id>)'),
+      includeIncompatible: z.boolean().optional().describe('Include incompatible images (default false)'),
+    },
+    async ({ profileRef, includeIncompatible }) => {
+      try {
+        const ranked = await rankImagesForProfile(deps, profileRef);
+        return mcpOk(includeIncompatible ? ranked : ranked.filter((r) => r.compat.status !== 'incompatible'));
+      } catch (error) {
+        return mcpErr(error);
       }
     }
   );
@@ -2592,6 +2743,49 @@ export function createMcpServer(deps: Dependencies): McpServer {
         return { content: [{ type: 'text', text: JSON.stringify(await listInstanceSnapshots(deps, id), null, 2) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
+      }
+    }
+  );
+
+  server.tool(
+    'get_instance_hardware',
+    "A machine instance's hardware — CPU, contiguous RAM, each card with its effective config and the keys worth pinning (ports/addresses) — plus the disk images mounted in it. Use before tag_disks_from_instance to choose what to record.",
+    { instanceId: z.string().describe('Machine instance id') },
+    async ({ instanceId }) => {
+      try {
+        return mcpOk(await getInstanceHardware(deps, instanceId));
+      } catch (error) {
+        return mcpErr(error);
+      }
+    }
+  );
+
+  server.tool(
+    'tag_disks_from_instance',
+    "Quick-tag: record a machine instance's hardware as the requirements of disk images (default: every image mounted in it). By default records CPU, RAM, and every non-memory card with its port/address pins; narrow with cardIds/pins (card ids from get_instance_hardware). mode merge (default) keeps the images' other requirements; replace overwrites. Optionally add tags.",
+    {
+      instanceId: z.string().describe('Machine instance id'),
+      filenames: z.array(z.string()).optional().describe('Images to tag (default: all mounted in the instance)'),
+      cardIds: z.array(z.string()).optional().describe('Card instance ids to record (default: all non-memory, non-CPU cards)'),
+      pins: z.record(z.string(), z.array(z.string())).optional()
+        .describe('Per card id, the config keys to pin (default: its suggested port/address keys); [] records the card without pins'),
+      includeCpu: z.boolean().optional().describe('Record the CPU kind (default true)'),
+      includeRam: z.boolean().optional().describe('Record contiguous RAM as the minimum (default true)'),
+      mode: z.enum(['merge', 'replace']).optional(),
+      addTags: z.array(z.string()).optional().describe('Tags to add to each image'),
+    },
+    async ({ instanceId, filenames, cardIds, pins, includeCpu, includeRam, mode, addTags }) => {
+      try {
+        return mcpOk(
+          await tagDisksFromInstance(deps, instanceId, {
+            filenames,
+            selection: { cardIds, pins, includeCpu, includeRam },
+            mode,
+            addTags,
+          }),
+        );
+      } catch (error) {
+        return mcpErr(error);
       }
     }
   );

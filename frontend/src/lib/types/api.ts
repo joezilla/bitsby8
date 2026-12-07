@@ -71,6 +71,96 @@ export interface DiskImageInfo {
   size: number;
   description: string;
   notes: string;
+  /** Free-form tags. */
+  tags?: string[];
+  /** True when hardware requirements are recorded. */
+  hasRequirements?: boolean;
+  /** Most recent instance start with this image mounted. */
+  lastRun?: { profileRef: string; startedAt: string } | null;
+  /** Only with `compatibleWith`: deterministic match against that profile. */
+  compat?: CompatResult;
+  ranWithThisProfile?: boolean;
+}
+
+/** A catalog card an image needs, by name (any version), with config pins. */
+export interface CardRequirement {
+  name: string;
+  config?: Record<string, number | string | boolean>;
+  optional?: boolean;
+  note?: string;
+}
+
+/** Hardware a disk image needs to boot, in Machine Profile terms. */
+export interface DiskRequirements {
+  cpuKind?: 'i8080' | 'z80';
+  /** Minimum contiguous RAM from 0000H, in KB. */
+  minRamKB?: number;
+  cards: CardRequirement[];
+}
+
+export type CompatStatus = 'compatible' | 'partial' | 'incompatible' | 'unknown';
+
+export interface CompatResult {
+  status: CompatStatus;
+  reasons: { level: 'ok' | 'warn' | 'error' | 'info'; message: string }[];
+}
+
+/** One instance start with this image mounted. */
+export interface DiskRun {
+  id: number;
+  drive: number;
+  profileRef: string;
+  instanceId: string;
+  readonly: boolean;
+  startedAt: string;
+  /** Linked Jev postmortem — an advisory judgment, not a fact. */
+  postmortem: { id: string; outcome: string | null; confidence: number | null } | null;
+}
+
+export interface DiskMetadata {
+  filename: string;
+  tags: string[];
+  requirements: DiskRequirements | null;
+  runs: DiskRun[];
+}
+
+/** A machine's hardware, laid out for quick-tagging its disks. */
+export interface HardwareSpec {
+  cpuKind: 'i8080' | 'z80';
+  ramKB: number;
+  cards: {
+    id: string;
+    name: string;
+    type: string;
+    config: Record<string, number | string | boolean>;
+    /** Config keys worth pinning by default (ports, addresses). */
+    suggestedPins: string[];
+    /** Memory/CPU board, covered by ramKB / cpuKind instead. */
+    structural: boolean;
+  }[];
+}
+
+/** Result of importing a disk archive zip. */
+export interface DiskArchiveImportResult {
+  /** True when the zip carried a bitsby8 manifest (else plain images, no metadata). */
+  withMetadata: boolean;
+  imported: {
+    filename: string;
+    /** Its name in the archive, when renamed on a clash. */
+    originalFilename?: string;
+    overwritten: boolean;
+    size: number;
+    tags: string[];
+    hasRequirements: boolean;
+    warnings: string[];
+  }[];
+  skipped: { filename: string; reason: string }[];
+}
+
+export interface RankedImage {
+  filename: string;
+  compat: CompatResult;
+  ranWithThisProfile: boolean;
 }
 
 export interface SnapshotInfo {
