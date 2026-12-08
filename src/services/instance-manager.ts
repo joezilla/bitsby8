@@ -33,6 +33,7 @@ import { safeResolvePath } from '../utils/safe-path';
 import { createLogger } from '../logger';
 import { recordDiskRuns } from './disk-metadata-service';
 import * as path from 'path';
+import { DEFAULT_TERMINAL_TYPE, TerminalType } from './terminal-dialect';
 
 const log = createLogger('instance-manager');
 
@@ -60,6 +61,8 @@ interface RunningInstance {
   panelBase: 'oct' | 'hex';
   /** Fold operator a–z input to A–Z at the RX boundary (SOLOS-class machines). */
   uppercaseInput: boolean;
+  /** Console terminal dialect (profile metadata or a launch override). */
+  terminalType: TerminalType;
   machine?: Machine;
   channel?: WebSocketLike;
   channelConnId?: string;
@@ -113,6 +116,9 @@ export interface InstanceInfo {
   headless: boolean;
   /** Run-cockpit LED grouping default ('oct' | 'hex'), from the profile. */
   panelBase: 'oct' | 'hex';
+  /** Console terminal dialect the machine's software speaks (vt102 | vt52 | adm3a):
+   *  the browser console renders it, and named keys are encoded for it. */
+  terminalType: TerminalType;
 }
 
 /** Fold ASCII a–z (0x61–0x7a) to A–Z for machines that accept only upper case
@@ -152,8 +158,9 @@ export class InstanceManager {
     speed?: CpuSpeed,
     panelBase: 'oct' | 'hex' = 'oct',
     uppercaseInput = false,
+    terminalType: TerminalType = DEFAULT_TERMINAL_TYPE,
   ): Promise<InstanceInfo> {
-    const inst = this.register(profile, profileRef, false, driver, speed, panelBase, uppercaseInput);
+    const inst = this.register(profile, profileRef, false, driver, speed, panelBase, uppercaseInput, terminalType);
     await this.deps.database.upsertMachineInstance({
       id: inst.id,
       profile_ref: profileRef,
@@ -172,8 +179,9 @@ export class InstanceManager {
     speed?: CpuSpeed,
     panelBase: 'oct' | 'hex' = 'oct',
     uppercaseInput = false,
+    terminalType: TerminalType = DEFAULT_TERMINAL_TYPE,
   ): Promise<InstanceInfo> {
-    const inst = this.register(profile, profileRef, true, driver, speed, panelBase, uppercaseInput);
+    const inst = this.register(profile, profileRef, true, driver, speed, panelBase, uppercaseInput, terminalType);
     await this.startInstance(inst);
     return this.info(inst);
   }
@@ -241,6 +249,7 @@ export class InstanceManager {
     speed?: CpuSpeed,
     panelBase: 'oct' | 'hex' = 'oct',
     uppercaseInput = false,
+    terminalType: TerminalType = DEFAULT_TERMINAL_TYPE,
   ): RunningInstance {
     const id = randomUUID();
     const inst: RunningInstance = {
@@ -254,6 +263,7 @@ export class InstanceManager {
       profile,
       panelBase,
       uppercaseInput,
+      terminalType,
     };
     this.instances.set(id, inst);
     return inst;
@@ -376,6 +386,11 @@ export class InstanceManager {
     inst.panelAddr = undefined;
     inst.startedAt = undefined;
     getClientMountRegistry().clearClient(inst.clientId); // drop this instance's startup-disk overrides
+  }
+
+  /** The console terminal dialect of an instance (throws if unknown). */
+  getTerminalType(id: string): TerminalType {
+    return this.require(id).terminalType;
   }
 
   /** The console hub of a running instance (throws if not running / no console). */
@@ -515,6 +530,7 @@ export class InstanceManager {
       uptimeSeconds: i.startedAt ? Math.floor((Date.now() - i.startedAt) / 1000) : undefined,
       headless: i.status === 'running' && (i.console?.subscriberCount ?? 0) === 0,
       panelBase: i.panelBase,
+      terminalType: i.terminalType,
     };
   }
 }

@@ -460,7 +460,7 @@
 {/if}
 
 {#if consoleFor}
-  <InstanceConsole instanceId={consoleFor.id} title={consoleFor.profileRef} onClose={() => (consoleFor = null)} />
+  <InstanceConsole instanceId={consoleFor.id} title={consoleFor.profileRef} terminalType={consoleFor.terminalType} onClose={() => (consoleFor = null)} />
 {/if}
 
 {#if taggingFor}

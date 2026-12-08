@@ -7,6 +7,8 @@
  * `KEY` and are handled by the translator, not here.
  */
 
+import type { NamedKey } from '../terminal-dialect';
+
 /** evdev codes the translator treats specially. */
 export const KEY = {
   ESC: 1,
@@ -57,17 +59,20 @@ export const KEYMAP_US: Keymap = {
   98: ['/', '/'], // KPSLASH
 };
 
-/** VT100/xterm escape sequences for the navigation cluster. */
-export const NAV_SEQUENCES: Readonly<Record<number, string>> = {
-  [KEY.UP]: '\x1b[A',
-  [KEY.DOWN]: '\x1b[B',
-  [KEY.RIGHT]: '\x1b[C',
-  [KEY.LEFT]: '\x1b[D',
-  [KEY.HOME]: '\x1b[H',
-  [KEY.END]: '\x1b[F',
-  [KEY.PAGEUP]: '\x1b[5~',
-  [KEY.PAGEDOWN]: '\x1b[6~',
-  [KEY.INSERT]: '\x1b[2~',
+/**
+ * The navigation cluster, by name. The bytes depend on the terminal dialect
+ * (ESC [ A, ESC A or ^K for "up") — see `KEY_BYTES` in `terminal-dialect.ts`.
+ */
+export const NAV_KEYS: Readonly<Record<number, NamedKey>> = {
+  [KEY.UP]: 'up',
+  [KEY.DOWN]: 'down',
+  [KEY.RIGHT]: 'right',
+  [KEY.LEFT]: 'left',
+  [KEY.HOME]: 'home',
+  [KEY.END]: 'end',
+  [KEY.PAGEUP]: 'pageup',
+  [KEY.PAGEDOWN]: 'pagedown',
+  [KEY.INSERT]: 'insert',
 };
 
 export const KEYMAPS: Readonly<Record<string, Keymap>> = { us: KEYMAP_US };

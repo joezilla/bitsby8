@@ -8,6 +8,11 @@ import {
   applyKeyboardSettings,
   validateKeyboardPatch,
 } from '../services/keyboard-settings';
+import {
+  getTerminalSettings,
+  applyTerminalSettings,
+  validateTerminalPatch,
+} from '../services/terminal-settings';
 import { ServiceError } from '../services/service-error';
 
 /**
@@ -82,6 +87,21 @@ export function registerSettingsRoutes(router: Router, deps: Dependencies): void
    *                   nullable: true
    *                   readOnly: true
    *                   description: Live capture status (state disabled|waiting|capturing|error, grabbed, keysSent, keysDropped, lastError). Also pushed over socket.io as `keyboard:status`.
+   *                 terminalType:
+   *                   type: string
+   *                   enum: [vt102, vt52, adm3a]
+   *                   nullable: true
+   *                   description: Live override of the dialect the hardware serial terminal speaks (screen rendering, arrow keys, USB keyboard). null = inherit the config file's `terminalType`. Virtual instances take theirs from the machine profile.
+   *                 terminalTypeDefault:
+   *                   type: string
+   *                   enum: [vt102, vt52, adm3a]
+   *                   readOnly: true
+   *                   description: Install-time default from the config file's terminal section (vt102 when unset).
+   *                 terminalTypeEffective:
+   *                   type: string
+   *                   enum: [vt102, vt52, adm3a]
+   *                   readOnly: true
+   *                   description: What the serial terminal speaks right now.
    *   put:
    *     tags: [Settings]
    *     summary: Update runtime feature settings
@@ -103,6 +123,10 @@ export function registerSettingsRoutes(router: Router, deps: Dependencies): void
    *               keyboardCaptureDevice:
    *                 type: string
    *                 nullable: true
+   *               terminalType:
+   *                 type: string
+   *                 enum: [vt102, vt52, adm3a]
+   *                 nullable: true
    *     responses:
    *       200:
    *         description: Updated settings
@@ -115,6 +139,7 @@ export function registerSettingsRoutes(router: Router, deps: Dependencies): void
         ...(await getMultiClientSettings(deps)),
         ...(await getJevSettings(deps)),
         ...(await getKeyboardSettings(deps)),
+        ...(await getTerminalSettings(deps)),
       });
     } catch (error) {
       res.status(500).json({ error: safeErrorMessage(error) });
@@ -124,13 +149,15 @@ export function registerSettingsRoutes(router: Router, deps: Dependencies): void
   router.put('/api/settings', async (req: Request, res: Response): Promise<void> => {
     try {
       const body = req.body ?? {};
-      // Validate the keyboard half up front so a bad device path can't leave the
+      // Validate the keyboard and terminal halves up front so a bad value can't leave the
       // other settings applied and the request reported as failed.
       validateKeyboardPatch(body);
+      validateTerminalPatch(body);
       const result = await applyMultiClientSettings(deps, body);
       const jev = await applyJevSettings(deps, body);
       const keyboard = await applyKeyboardSettings(deps, body);
-      res.json({ success: true, ...result, ...jev, ...keyboard });
+      const terminal = await applyTerminalSettings(deps, body);
+      res.json({ success: true, ...result, ...jev, ...keyboard, ...terminal });
     } catch (error) {
       if (error instanceof ServiceError) {
         res.status(error.statusCode).json({ error: error.message, ...(error.details ?? {}) });

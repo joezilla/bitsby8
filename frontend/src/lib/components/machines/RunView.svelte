@@ -249,7 +249,7 @@
             <button class="mx" title="Maximize monitor" onclick={() => (duo = 'mmax')}>❮ hide</button>
           </span>
         </div>
-        <div class="pbody"><InstanceConsole instanceId={instance.id} title={instance.profileRef} embedded autofocus={route === AUTO_ROUTE} /></div>
+        <div class="pbody"><InstanceConsole instanceId={instance.id} title={instance.profileRef} terminalType={instance.terminalType} embedded autofocus={route === AUTO_ROUTE} /></div>
         <button class="rail" onclick={() => (duo = 'both')}>
           <span class="exp">❯</span><span class="railtxt">CONSOLE</span><span class="kbmini">⌨</span>
         </button>

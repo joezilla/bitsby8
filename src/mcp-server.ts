@@ -76,6 +76,8 @@ import { cascadeDiskDelete, cascadeDiskClone } from './services/disk-lifecycle';
 import { exportDiskArchive, importDiskArchive } from './services/disk-archive-service';
 import { getMultiClientSettings, applyMultiClientSettings } from './services/multi-client-settings';
 import { getKeyboardSettings, applyKeyboardSettings } from './services/keyboard-settings';
+import { applyTerminalSettings, resolveSerialTerminalType } from './services/terminal-settings';
+import { NamedKeySchema, TerminalTypeSchema, TERMINAL_TYPE_HINT } from './services/terminal-dialect';
 import {
   listClients,
   setClientName,
@@ -1668,10 +1670,11 @@ export function createMcpServer(deps: Dependencies): McpServer {
 
   server.tool(
     'get_terminal_status',
-    'Get the terminal serial port connection state and configuration',
+    'Get the terminal serial port connection state and configuration, including `terminalType` — the dialect (vt102 | vt52 | adm3a) whose escapes read_terminal_output returns',
     async () => {
       try {
-        const status = getTerminalStatus(deps);
+        const terminalType = await resolveSerialTerminalType(deps);
+        const status = { ...getTerminalStatus(deps), terminalType, terminalTypeHint: TERMINAL_TYPE_HINT[terminalType] };
         return { content: [{ type: 'text', text: JSON.stringify(status, null, 2) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
@@ -1706,8 +1709,11 @@ export function createMcpServer(deps: Dependencies): McpServer {
     {
       device: z.string().describe('Serial port device path (e.g. /dev/ttyUSB1)'),
       baudRate: z.number().optional().describe('Baud rate (default: 9600)'),
+      terminalType: TerminalTypeSchema.optional().describe(
+        "Dialect the software on the far end is installed for: vt102 (ANSI), vt52, adm3a. Saved as the serial terminal's live setting (also changes the web console and USB keyboard).",
+      ),
     },
-    async ({ device, baudRate }) => {
+    async ({ device, baudRate, terminalType }) => {
       try {
         const config: { baudRate?: number } = {};
         if (baudRate !== undefined) {
@@ -1715,6 +1721,7 @@ export function createMcpServer(deps: Dependencies): McpServer {
         }
 
         await deps.terminalManager.openPort(device, config as any);
+        if (terminalType !== undefined) await applyTerminalSettings(deps, { terminalType });
 
         // Save preferred settings
         deps.preferredTerminalSettings.port = device;
@@ -1730,6 +1737,7 @@ export function createMcpServer(deps: Dependencies): McpServer {
               device,
               baudRate: deps.terminalManager.getConfig().baudRate,
               connected: deps.terminalManager.isOpen(),
+              terminalType: await resolveSerialTerminalType(deps),
             }, null, 2),
           }],
         };
@@ -1768,21 +1776,28 @@ export function createMcpServer(deps: Dependencies): McpServer {
   server.tool(
     'send_to_terminal',
     [
-      'Send text to the Altair 8800 via the terminal serial port. A CR (0x0D) is appended automatically so CP/M executes the command — send "DIR", not "DIR\\n". Use lineEnding="raw" to suppress all conversion.',
+      'Send text to the Altair 8800 via the terminal serial port. A CR (0x0D) is appended automatically so CP/M executes the command — send "DIR", not "DIR\\n". Use lineEnding="raw" to suppress all conversion. Or pass `keys` (instead of `text`) to press named cursor/function keys.',
       '',
       'For most workflows prefer `run_terminal_command`, which sends and waits for the next prompt in a single round trip.',
     ].join('\n'),
     {
-      text: z.string().describe('Text to send (e.g. "DIR"). A line terminator is appended automatically unless lineEnding is "raw".'),
+      text: z.string().optional().describe('Text to send (e.g. "DIR"). A line terminator is appended automatically unless lineEnding is "raw".'),
+      keys: z.array(NamedKeySchema).optional().describe(
+        'Named keys to press instead of `text` (e.g. ["up","up","right"]), encoded for the serial terminal\'s terminalType — up is ESC [ A on vt102, ESC A on vt52, ^K on adm3a.',
+      ),
       lineEnding: z.enum(['cr', 'lf', 'crlf', 'raw']).optional().describe('Line ending mode: cr (default, CP/M), lf, crlf, raw (no conversion, no append)'),
     },
-    async ({ text, lineEnding }) => {
+    async ({ text, keys, lineEnding }) => {
       try {
         if (!deps.terminalManager.isOpen()) {
           throw new Error('Terminal serial port is not open');
         }
 
-        const buf = encodeConsoleInput({ text, lineEnding: lineEnding as LineEnding }, 'cr');
+        const buf = encodeConsoleInput(
+          { text, keys, lineEnding: lineEnding as LineEnding },
+          'cr',
+          await resolveSerialTerminalType(deps),
+        );
 
         await deps.terminalManager.write(buf);
 
@@ -2369,12 +2384,15 @@ export function createMcpServer(deps: Dependencies): McpServer {
       memory: z.array(z.record(z.string(), z.any())).optional(),
       cards: z.array(z.record(z.string(), z.any())).optional(),
       consoleCardId: z.string().optional(),
+      terminalType: TerminalTypeSchema.optional().describe(
+        'Console dialect the machine\'s software is installed for: vt102 (default), vt52, adm3a. Metadata — not part of the digest.',
+      ),
     },
-    async ({ name, preset, notes, ...content }) => {
+    async ({ name, preset, notes, terminalType, ...content }) => {
       try {
         const profile = preset
-          ? await createProfileFromPreset(deps, preset, name, notes)
-          : await createProfile(deps, { name, notes, ...content } as Parameters<typeof createProfile>[1]);
+          ? await createProfileFromPreset(deps, preset, name, notes, terminalType)
+          : await createProfile(deps, { name, notes, terminalType, ...content } as Parameters<typeof createProfile>[1]);
         return { content: [{ type: 'text', text: JSON.stringify(profile, null, 2) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
@@ -2395,6 +2413,7 @@ export function createMcpServer(deps: Dependencies): McpServer {
       cards: z.array(z.record(z.string(), z.any())).optional(),
       consoleCardId: z.string().optional(),
       notes: z.string().optional(),
+      terminalType: TerminalTypeSchema.optional().describe('Console dialect: vt102, vt52, adm3a. Changing only this still writes a new version (presets edit in place).'),
     },
     async ({ id, ...patch }) => {
       try {
@@ -2662,10 +2681,11 @@ export function createMcpServer(deps: Dependencies): McpServer {
         .optional()
         .describe('Inline MachineProfile (cpuKind, clock, resetVector, memory[], cards[], consoleCardId) — alternative to preset'),
       speed: z.union([z.number(), z.literal('max')]).optional().describe('Launch speed: Hz (e.g. 2000000 for authentic 2 MHz) or "max"'),
+      terminalType: TerminalTypeSchema.optional().describe("Console dialect override for this run (vt102 | vt52 | adm3a); default is the profile's"),
     },
-    async ({ profileRef, preset, profile, speed }) => {
+    async ({ profileRef, preset, profile, speed, terminalType }) => {
       try {
-        const info = await createTransientInstance(deps, { profileRef, preset, profile: profile as never, speed }, 'mcp');
+        const info = await createTransientInstance(deps, { profileRef, preset, profile: profile as never, speed, terminalType }, 'mcp');
         return { content: [{ type: 'text', text: JSON.stringify(info, null, 2) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
@@ -2681,10 +2701,11 @@ export function createMcpServer(deps: Dependencies): McpServer {
       preset: z.string().optional().describe('Machine preset id, e.g. imsai-cpm'),
       profile: z.record(z.string(), z.any()).optional().describe('Inline MachineProfile — alternative to preset'),
       speed: z.union([z.number(), z.literal('max')]).optional().describe('Launch speed: Hz or "max"'),
+      terminalType: TerminalTypeSchema.optional().describe("Console dialect override (vt102 | vt52 | adm3a); default is the profile's"),
     },
-    async ({ profileRef, preset, profile, speed }) => {
+    async ({ profileRef, preset, profile, speed, terminalType }) => {
       try {
-        const info = await defineInstance(deps, { profileRef, preset, profile: profile as never, speed }, 'mcp');
+        const info = await defineInstance(deps, { profileRef, preset, profile: profile as never, speed, terminalType }, 'mcp');
         return { content: [{ type: 'text', text: JSON.stringify(info, null, 2) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `Error: ${(error as Error).message}` }], isError: true };
@@ -2893,20 +2914,24 @@ export function createMcpServer(deps: Dependencies): McpServer {
       '  - `input: "DIR"` with `lineEnding: "cr"` — a CR is appended, and any stray LF is rewritten to CR server-side.',
       '',
       '`input` alone defaults to `lineEnding: "raw"` (bytes pass through untouched). Prefer `run_instance_command` for a command + its output in one round trip.',
+      '',
+      'Cursor/function keys: pass `keys` (e.g. ["up","right"]) — they are encoded for the instance\'s `terminalType` (vt102: ESC [ A, vt52: ESC A, adm3a: ^K for up). Refused with an error if the dialect lacks a key.',
     ].join('\n'),
     {
       id: z.string().describe('Instance id'),
       input: z.string().optional().describe('Characters to send to the console (control chars allowed)'),
       bytes: z.array(z.number().int().min(0).max(255)).optional().describe('Exact byte values, e.g. [13] for Enter. Immune to text-channel mangling; `lineEnding` is not applied.'),
       base64: z.string().optional().describe('Exact bytes as base64 — same guarantee as `bytes`, for longer payloads.'),
+      keys: z.array(NamedKeySchema).optional().describe("Named keys to press, encoded for the instance's terminalType. Alternative to input/bytes/base64."),
       lineEnding: z.enum(['cr', 'lf', 'crlf', 'raw']).optional().describe('Applied to `input` only: cr (CP/M Enter), lf, crlf, raw (default — no conversion, no append)'),
     },
-    async ({ id, input, bytes, base64, lineEnding }) => {
+    async ({ id, input, bytes, base64, keys, lineEnding }) => {
       try {
         const wrote = writeInstanceConsole(deps, id, {
           text: input,
           bytes,
           base64,
+          keys,
           lineEnding: (lineEnding ?? 'raw') as LineEnding,
         });
         return { content: [{ type: 'text', text: JSON.stringify({ id, wrote }, null, 2) }] };
@@ -2956,7 +2981,8 @@ export function createMcpServer(deps: Dependencies): McpServer {
   server.tool(
     'read_instance_console',
     'Read accumulated console output from a running instance since `cursor` (0 = from the ' +
-      'start of the buffer). Returns { data, cursor }; pass the returned cursor next time to poll only new output.',
+      'start of the buffer). Returns { data, cursor, terminalType }; pass the returned cursor next time to poll only new output. ' +
+      '`data` is raw: its escapes are in the instance\'s terminalType dialect (vt102 ANSI, vt52 ESC Y row col, adm3a ESC = row col / ^K ^L ^Z).',
     {
       id: z.string().describe('Instance id'),
       cursor: z.number().int().min(0).optional().describe('Byte cursor from a prior read (default 0 = whole buffer)'),

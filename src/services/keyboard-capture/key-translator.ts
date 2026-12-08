@@ -7,7 +7,8 @@
  * only updates modifier state.
  */
 
-import { KEY, KEYMAPS, Keymap, NAV_SEQUENCES } from './keymap-us';
+import { KEY, KEYMAPS, Keymap, NAV_KEYS } from './keymap-us';
+import { KEY_BYTES, TerminalType } from '../terminal-dialect';
 
 export type BackspaceMode = 'bs' | 'del';
 export type EnterMode = 'cr' | 'crlf' | 'lf';
@@ -16,6 +17,8 @@ export interface TranslatorOptions {
   layout?: string;
   backspace?: BackspaceMode;
   enter?: EnterMode;
+  /** Dialect of the terminal being fed; decides the navigation-key bytes. Default vt102. */
+  terminal?: TerminalType;
 }
 
 export interface KeyEvent {
@@ -29,6 +32,7 @@ export class KeyTranslator {
   private readonly keymap: Keymap;
   private readonly backspace: string;
   private readonly enter: string;
+  private readonly nav: Readonly<Partial<Record<string, string>>>;
   private shiftL = false;
   private shiftR = false;
   private ctrlL = false;
@@ -42,6 +46,7 @@ export class KeyTranslator {
     this.keymap = km;
     this.backspace = opts.backspace === 'bs' ? '\x08' : '\x7f';
     this.enter = ENTER_BYTES[opts.enter ?? 'cr'];
+    this.nav = KEY_BYTES[opts.terminal ?? 'vt102'];
   }
 
   /** Feed one EV_KEY event; returns the bytes to send, or null for none. */
@@ -80,8 +85,9 @@ export class KeyTranslator {
       // A vintage line editor understands DEL, not a VT220 ESC[3~ sequence.
       case KEY.DELETE: return '\x7f';
     }
-    const nav = NAV_SEQUENCES[code];
-    if (nav) return nav;
+    const navKey = NAV_KEYS[code];
+    // A key the dialect lacks (PgUp on an ADM-3A) sends nothing.
+    if (navKey) return this.nav[navKey] ?? null;
 
     const entry = this.keymap[code];
     if (!entry) return null;

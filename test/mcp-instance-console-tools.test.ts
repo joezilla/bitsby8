@@ -42,7 +42,7 @@ describe('MCP instance console tools', () => {
   test('write_instance_console offers an exact-byte escape from text mangling', () => {
     const tool = toolsOf()['write_instance_console'];
     const shape = tool.inputSchema.shape;
-    expect(Object.keys(shape).sort()).toEqual(['base64', 'bytes', 'id', 'input', 'lineEnding']);
+    expect(Object.keys(shape).sort()).toEqual(['base64', 'bytes', 'id', 'input', 'keys', 'lineEnding']);
     // `input` is no longer required — a caller may send bytes instead.
     expect(shape.input.isOptional()).toBe(true);
     expect(shape.bytes.isOptional()).toBe(true);
@@ -51,6 +51,25 @@ describe('MCP instance console tools', () => {
     // model away from an unreliable literal CR.
     expect(tool.description).toMatch(/bytes: \[13\]/);
     expect(tool.description).toMatch(/lineEnding/);
+  });
+
+  test('named keys and terminal dialects are offered where an agent needs them', () => {
+    const tools = toolsOf();
+    // Pressing cursor keys without knowing the dialect's codes.
+    for (const t of ['write_instance_console', 'send_to_terminal']) {
+      const keys = tools[t].inputSchema.shape.keys;
+      expect(keys.isOptional()).toBe(true);
+      expect(keys.safeParse(['up', 'pf1']).success).toBe(true);
+      expect(keys.safeParse(['jump']).success).toBe(false);
+    }
+    // Choosing the dialect: on the profile, per run, and for the serial port.
+    for (const t of ['create_machine_profile', 'update_machine_profile', 'create_transient_instance', 'define_machine_instance', 'open_terminal']) {
+      const tt = tools[t].inputSchema.shape.terminalType;
+      expect(tt.safeParse('adm3a').success).toBe(true);
+      expect(tt.safeParse('h19').success).toBe(false);
+    }
+    // Reading raw output: the description says the escapes are dialect-specific.
+    expect(tools['read_instance_console'].description).toMatch(/terminalType/);
   });
 
   test('run_instance_command mirrors run_terminal_command parameters', () => {

@@ -897,7 +897,7 @@
           <div class="cfg-title">Serial ports</div>
           {@render info('Drive mounts and read-only flags are managed from the Disks page.')}
         </div>
-        <div class="cfg-desc">Physical ports for the FDC+ controller and the built-in VT102 terminal.</div>
+        <div class="cfg-desc">Physical ports for the FDC+ controller and the built-in terminal (VT102, VT52 or ADM-3A).</div>
 
         <!-- Primary / FDC+ -->
         <div class="cfg-sub">
@@ -934,9 +934,9 @@
           </span>
         </div>
 
-        <!-- Terminal / VT102 -->
+        <!-- Terminal -->
         <div class="cfg-sub" style="margin-top: 26px;">
-          <span class="cfg-sub__label">Terminal · VT102</span>
+          <span class="cfg-sub__label">Terminal</span>
           <span class="cfg-sub__rule"></span>
           {@render statusPill(termConnected ? 'green' : 'gray', termConnected ? 'Port open' : 'Port closed')}
         </div>

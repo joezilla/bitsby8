@@ -216,6 +216,16 @@ describe('InstanceManager keyboard cards (Story 5.9)', () => {
     expect(kbPresses).toEqual([0x61, 0x7a]); // unchanged
   });
 
+  test('terminalType defaults to vt102, is carried from creation, and shows in status', async () => {
+    const deps = await makeDeps();
+    const im = new InstanceManager(deps);
+    const plain = await im.createTransient(profile);
+    expect(plain.terminalType).toBe('vt102');
+    const adm = await im.createTransient(profile, 'inline', 'api', undefined, 'oct', false, 'adm3a');
+    expect(adm.terminalType).toBe('adm3a');
+    expect(im.getTerminalType(adm.id)).toBe('adm3a');
+  });
+
   test('sendKeys throws 404 for an unknown card id', async () => {
     const deps = await makeDeps();
     const im = new InstanceManager(deps);

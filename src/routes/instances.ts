@@ -120,8 +120,8 @@ export function registerInstanceRoutes(router: Router, deps: Dependencies): void
 
   router.post('/api/instances', async (req: Request, res: Response): Promise<void> => {
     try {
-      const { profileRef, preset, profile, speed } = req.body ?? {};
-      res.json({ instance: await defineInstance(deps, { profileRef, preset, profile, speed }, 'api') });
+      const { profileRef, preset, profile, speed, terminalType } = req.body ?? {};
+      res.json({ instance: await defineInstance(deps, { profileRef, preset, profile, speed, terminalType }, 'api') });
     } catch (error) {
       sendError(res, error);
     }
@@ -153,8 +153,8 @@ export function registerInstanceRoutes(router: Router, deps: Dependencies): void
    */
   router.post('/api/instances/transient', async (req: Request, res: Response): Promise<void> => {
     try {
-      const { profileRef, preset, profile, speed } = req.body ?? {};
-      res.json({ instance: await createTransientInstance(deps, { profileRef, preset, profile, speed }, 'api') });
+      const { profileRef, preset, profile, speed, terminalType } = req.body ?? {};
+      res.json({ instance: await createTransientInstance(deps, { profileRef, preset, profile, speed, terminalType }, 'api') });
     } catch (error) {
       sendError(res, error);
     }
@@ -679,7 +679,7 @@ export function registerInstanceRoutes(router: Router, deps: Dependencies): void
    *         application/json:
    *           schema:
    *             type: object
-   *             description: Exactly one of `input`, `bytes`, or `base64`.
+   *             description: Exactly one of `input`, `bytes`, `base64`, or `keys`.
    *             properties:
    *               input:
    *                 type: string
@@ -691,6 +691,10 @@ export function registerInstanceRoutes(router: Router, deps: Dependencies): void
    *               base64:
    *                 type: string
    *                 description: Exact bytes as base64 — same guarantee as `bytes`.
+   *               keys:
+   *                 type: array
+   *                 items: { type: string, enum: [up, down, left, right, home, end, pageup, pagedown, insert, pf1, pf2, pf3, pf4] }
+   *                 description: Named keys, encoded for the instance's terminalType (e.g. up is ESC [ A on vt102, ESC A on vt52, ^K on adm3a). 400 if the dialect lacks a key.
    *               lineEnding:
    *                 type: string
    *                 enum: [cr, lf, crlf, raw]
@@ -710,7 +714,7 @@ export function registerInstanceRoutes(router: Router, deps: Dependencies): void
 
   router.post('/api/instances/:id/console', (req: Request, res: Response): void => {
     try {
-      const { input, bytes, base64, lineEnding } = req.body ?? {};
+      const { input, bytes, base64, keys, lineEnding } = req.body ?? {};
       if (input !== undefined && typeof input !== 'string') {
         throw new ServiceError('`input` must be a string', 400);
       }
@@ -718,6 +722,7 @@ export function registerInstanceRoutes(router: Router, deps: Dependencies): void
         text: input,
         bytes,
         base64,
+        keys,
         lineEnding: lineEnding ?? 'raw',
       });
       res.json({ id: req.params.id, wrote });

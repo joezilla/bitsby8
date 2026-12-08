@@ -14,6 +14,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { z } from 'zod';
+import { TerminalTypeSchema } from './services/terminal-dialect';
 
 // ---------------------------------------------------------------------------
 // Section schemas
@@ -69,6 +70,9 @@ export const TerminalSchema = z.object({
   terminalBackspaceMode: z.enum(['del', 'bs']).optional(),
   terminalLocalEcho: z.boolean().optional(),
   terminalCrMode: z.enum(['cr', 'crlf']).optional(),
+  /** Install-time default dialect of the hardware serial terminal (vt102 | vt52 | adm3a).
+   *  The live operator override is the DB setting `terminalType` on /api/settings. */
+  terminalType: TerminalTypeSchema.optional(),
 });
 
 export const LoggingSchema = z.object({

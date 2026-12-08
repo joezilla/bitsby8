@@ -17,6 +17,7 @@ import { MachineProfile } from './resolver';
 import { getPreset } from './presets';
 import { resolveProfileCards } from './card-config';
 import { primitiveDigest, memberFromBytes, MemberRef } from './content-address';
+import { DEFAULT_TERMINAL_TYPE, TerminalType, isTerminalType } from './terminal-dialect';
 
 /** A memory region as stored/exchanged — ROM `image` is base64 (not Uint8Array). */
 export interface ProfileMemoryRegion {
@@ -59,8 +60,23 @@ export interface ProfileDoc extends ProfileContent {
    *  machines that accept only upper case. Metadata, not hardware: never enters
    *  the content digest or the 8sim spec (same rules as `panelBase`). */
   uppercaseInput: boolean;
+  /** Console terminal dialect the machine's software expects. Metadata, not
+   *  hardware: never enters the content digest or the 8sim spec. */
+  terminalType: TerminalType;
   source: string;
   createdAt: string;
+}
+
+/** Coerce untrusted input to a known dialect (unknown → vt102). */
+function coerceTerminalType(v: unknown): TerminalType {
+  return isTerminalType(v) ? v : DEFAULT_TERMINAL_TYPE;
+}
+
+/** Reject a caller-supplied terminalType that isn't a known dialect (undefined passes). */
+function checkTerminalType(v: unknown): TerminalType | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (isTerminalType(v)) return v;
+  throw new ServiceError(`terminalType must be 'vt102', 'vt52' or 'adm3a', got ${JSON.stringify(v)}`, 400);
 }
 
 const SEMVER = /^\d+\.\d+\.\d+$/;
@@ -115,6 +131,7 @@ function toDoc(rec: MachineProfileRecord): ProfileDoc {
     notes: rec.notes,
     panelBase: rec.panel_base === 'hex' ? 'hex' : 'oct',
     uppercaseInput: !!rec.uppercase_input,
+    terminalType: coerceTerminalType(rec.terminal_type),
     source: rec.source,
     createdAt: rec.created_at,
     ...contentOf(rec),
@@ -208,6 +225,7 @@ async function persist(
   notes: string | null,
   panelBase: PanelBase,
   uppercaseInput: boolean,
+  terminalType: TerminalType = DEFAULT_TERMINAL_TYPE,
 ): Promise<ProfileDoc> {
   validateContent(content);
   const id = `${name}@${version}`;
@@ -221,6 +239,7 @@ async function persist(
     notes,
     panel_base: panelBase === 'hex' ? 'hex' : 'oct', // coerce untrusted input
     uppercase_input: uppercaseInput ? 1 : 0, // coerce untrusted input
+    terminal_type: coerceTerminalType(terminalType),
     source,
   });
   const rec = await deps.database.getMachineProfileById(id);
@@ -231,18 +250,18 @@ async function persist(
 /** Create a Profile from an explicit content body (version 1.0.0). */
 export async function createProfile(
   deps: Dependencies,
-  input: { name: string; notes?: string; panelBase?: PanelBase; uppercaseInput?: boolean } & ProfileContent,
+  input: { name: string; notes?: string; panelBase?: PanelBase; uppercaseInput?: boolean; terminalType?: TerminalType } & ProfileContent,
 ): Promise<ProfileDoc> {
   validateName(input.name);
   const name = input.name.trim();
   if ((await deps.database.listMachineProfileVersions(name)).length > 0) {
     throw new ServiceError(`A profile named "${name}" already exists`, 409);
   }
-  const { name: _n, notes, panelBase, uppercaseInput, ...rest } = input;
+  const { name: _n, notes, panelBase, uppercaseInput, terminalType, ...rest } = input;
   const content = rest as ProfileContent;
   // Validate + fill defaults for each Card Instance against its Config Schema.
   content.cards = await resolveProfileCards(deps, content.cards ?? []);
-  return persist(deps, name, '1.0.0', content, 'user', notes ?? null, panelBase ?? 'oct', uppercaseInput ?? false);
+  return persist(deps, name, '1.0.0', content, 'user', notes ?? null, panelBase ?? 'oct', uppercaseInput ?? false, checkTerminalType(terminalType));
 }
 
 /** Create a Profile seeded from a built-in machine preset (carries ROM + cards). */
@@ -251,8 +270,10 @@ export async function createProfileFromPreset(
   presetId: string,
   name: string,
   notes?: string,
+  terminalType?: TerminalType,
 ): Promise<ProfileDoc> {
   validateName(name);
+  checkTerminalType(terminalType);
   const preset = getPreset(presetId);
   if (!preset) throw new ServiceError(`Unknown machine preset: ${presetId}`, 404);
   const trimmed = name.trim();
@@ -264,7 +285,7 @@ export async function createProfileFromPreset(
   // does — so a preset-derived profile is byte-identical (and content-addresses
   // the same) as the same machine created or imported any other way.
   content.cards = await resolveProfileCards(deps, content.cards);
-  return persist(deps, trimmed, '1.0.0', content, 'preset', notes ?? null, 'oct', preset.uppercaseInput ?? false);
+  return persist(deps, trimmed, '1.0.0', content, 'preset', notes ?? null, 'oct', preset.uppercaseInput ?? false, terminalType ?? preset.terminalType);
 }
 
 export async function getProfile(deps: Dependencies, id: string): Promise<ProfileDoc> {
@@ -295,10 +316,16 @@ export async function listProfileVersions(deps: Dependencies, name: string): Pro
 export async function updateProfile(
   deps: Dependencies,
   id: string,
-  patch: Partial<ProfileContent> & { notes?: string; panelBase?: PanelBase; uppercaseInput?: boolean },
+  patch: Partial<ProfileContent> & { notes?: string; panelBase?: PanelBase; uppercaseInput?: boolean; terminalType?: TerminalType },
 ): Promise<ProfileDoc> {
   const base = await getProfile(deps, id);
-  const { notes: patchNotes, panelBase: patchPanelBase, uppercaseInput: patchUppercase, ...contentPatch } = patch;
+  const {
+    notes: patchNotes,
+    panelBase: patchPanelBase,
+    uppercaseInput: patchUppercase,
+    terminalType: patchTerminal,
+    ...contentPatch
+  } = patch;
   // A cards patch is re-validated against each card's Config Schema; unchanged
   // cards carry over already-validated.
   const cards = contentPatch.cards
@@ -317,11 +344,13 @@ export async function updateProfile(
     patchPanelBase !== undefined ? (patchPanelBase === 'hex' ? 'hex' : 'oct') : base.panelBase;
   const newUppercase: boolean =
     patchUppercase !== undefined ? !!patchUppercase : base.uppercaseInput;
+  const newTerminal: TerminalType = checkTerminalType(patchTerminal) ?? base.terminalType;
   if (
     digestOf(newContent) === base.digest &&
     newNotes === base.notes &&
     newPanelBase === base.panelBase &&
-    newUppercase === base.uppercaseInput
+    newUppercase === base.uppercaseInput &&
+    newTerminal === base.terminalType
   ) {
     return base; // nothing changed → no new version
   }
@@ -336,10 +365,11 @@ export async function updateProfile(
       notes: newNotes ?? null,
       panel_base: newPanelBase,
       uppercase_input: newUppercase ? 1 : 0,
+      terminal_type: newTerminal,
     });
     return getProfile(deps, base.id);
   }
-  return persist(deps, base.name, await nextVersion(deps, base.name), newContent, 'user', newNotes ?? null, newPanelBase, newUppercase);
+  return persist(deps, base.name, await nextVersion(deps, base.name), newContent, 'user', newNotes ?? null, newPanelBase, newUppercase, newTerminal);
 }
 
 /** Seed (or reset) a preset as a source:'preset' profile. Resolves card configs
@@ -351,6 +381,7 @@ export async function upsertPresetProfile(
   built: MachineProfile,
   notes: string | null,
   uppercaseInput = false,
+  terminalType: TerminalType = DEFAULT_TERMINAL_TYPE,
 ): Promise<ProfileDoc> {
   const content = fromMachineProfile(built);
   content.cards = await resolveProfileCards(deps, content.cards);
@@ -366,10 +397,12 @@ export async function upsertPresetProfile(
       // reset-to-default restores the shipped keyboard default (unlike panel_base,
       // a pure display pref that stays as the operator left it).
       uppercase_input: uppercaseInput ? 1 : 0,
+      // Same for the terminal dialect: the shipped software expects it.
+      terminal_type: terminalType,
     });
     return getProfile(deps, existing.id);
   }
-  return persist(deps, name, '1.0.0', content, 'preset', notes, 'oct', uppercaseInput);
+  return persist(deps, name, '1.0.0', content, 'preset', notes, 'oct', uppercaseInput, terminalType);
 }
 
 /** Clone a Profile into an independent one under a new name (version 1.0.0). */
@@ -385,8 +418,8 @@ export async function cloneProfile(
   if ((await deps.database.listMachineProfileVersions(trimmed)).length > 0) {
     throw new ServiceError(`A profile named "${trimmed}" already exists`, 409);
   }
-  const { id: _i, name: _n, version: _v, digest: _d, createdAt: _c, source: _s, notes: _no, panelBase, uppercaseInput, ...content } = src;
-  return persist(deps, trimmed, '1.0.0', content as ProfileContent, 'user', notes ?? null, panelBase, uppercaseInput);
+  const { id: _i, name: _n, version: _v, digest: _d, createdAt: _c, source: _s, notes: _no, panelBase, uppercaseInput, terminalType, ...content } = src;
+  return persist(deps, trimmed, '1.0.0', content as ProfileContent, 'user', notes ?? null, panelBase, uppercaseInput, terminalType);
 }
 
 /**

@@ -26,7 +26,7 @@ At a glance:
 
 - 💾 **Disk serving** over real serial or WebSocket, with read-only and copy-on-write (transient / per-client "splinter") mounts you can keep, commit, or save as a new image
 - 🖥️ **Virtual S-100 machines** — card catalog, machine profiles, and a run cockpit with console, front panel, and video monitor
-- ⌨️ **VT102 terminal** in the browser for a real serial console or a virtual machine's console — reconnects where you left off
+- ⌨️ **VT102, VT52 or ADM-3A terminal** in the browser for a real serial console or a virtual machine's console — reconnects where you left off
 - 🧑‍🤝‍🧑 **Multi-client serving** so several machines (real and virtual) share one disk library
 - 📼 **Cassette audio** playback
 - 🤖 **AI assistant integration** via MCP (stdio or HTTP), plus OpenAPI/Swagger docs at `/api/docs`
@@ -121,7 +121,7 @@ On Linux, a USB keyboard attached to the BitsBy8 box can type straight into the 
 - **`device`:** `auto` uses the first `/dev/input/by-id/*-event-kbd` and picks the keyboard up again after you unplug and replug it. You can also give a specific `/dev/input/...` path.
 - **Permissions:** the service user must be in the `input` group. The `.deb` sets this up. For a source install, run `sudo usermod -aG input $USER`.
 - **Exclusive grab (`grab: true`):** a small `python3` helper (`scripts/bitsby8-kbdgrab`) takes the keyboard exclusively, so the Pi's own login console on tty1 doesn't also receive what you type. Without `python3`, or with `grab: false`, capture still works, but the keys also reach tty1.
-- **What it sends:** US layout. Ctrl+letter sends control codes (Ctrl-C is 0x03). The arrow keys send VT100 sequences. Backspace sends DEL or BS and Enter sends CR, CRLF or LF, as configured.
+- **What it sends:** US layout. Ctrl+letter sends control codes (Ctrl-C is 0x03). The arrow keys are sent in the serial terminal's dialect: VT100 sequences for VT102, `ESC A`–`D` for VT52, and `^K ^J ^H ^L` for ADM-3A. Backspace sends DEL or BS and Enter sends CR, CRLF or LF, as configured.
 - **When keys are dropped:** keys typed while the terminal port is closed, or while an XMODEM send or a replay is running, are dropped and counted. They are not sent.
 - **MCP:** the `get_keyboard_capture` and `set_keyboard_capture` tools expose the same live controls.
 
@@ -138,11 +138,17 @@ Open the UI and everything is in the left sidebar:
 | **Disks** | Mount/unmount images across the four drive bays, toggle read-only, browse and upload the disk library, take snapshots |
 | **Virtual Machines** | Boot machine profiles and drive them in the run cockpit — serial console, Altair front panel, video monitor |
 | **Card Catalog** / **Machine Profiles** | Assemble S-100 machines from emulated cards and save them as reusable profiles |
-| **Terminal** | A VT102 console for a real serial port or a running virtual machine |
+| **Terminal** | A VT102 / VT52 / ADM-3A console for a real serial port or a running virtual machine |
 | **Cassettes** | Play cassette-tape audio images |
 | **Disk Clients** | See and manage the machines currently sharing your disks (multi-client serving) |
 | **Scripts** | Replay canned input / XMODEM transfers to a machine |
 | **Config** | Server settings — serial defaults, web/API, MCP |
+
+**Terminal types.** Much CP/M software was installed for a VT52 or a Lear Siegler ADM-3A rather than an ANSI terminal. The console translates those dialects for display, and sends the cursor keys in their codes:
+
+- **Virtual machine:** set **Terminal** on the machine profile. Every run of that profile uses it, and the Terminal page's **TERM** picker can override it for one session.
+- **Real serial port:** pick it from **TERM** on the Terminal page. The choice is saved on the server; the USB keyboard and MCP use it too. `terminalType` in the config file is the install-time default.
+- **MCP:** `create_machine_profile` / `update_machine_profile` / `create_transient_instance` / `open_terminal` take `terminalType`; console reads report it; `write_instance_console` and `send_to_terminal` take `keys: ["up", "pf1", …]` and encode them for the dialect.
 
 More detail in [docs/WEB-INTERFACE.md](docs/WEB-INTERFACE.md).
 

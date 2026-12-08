@@ -12,14 +12,25 @@
  *     conversion. `bytes: [13]` is Enter, full stop.
  *   - `lineEnding: 'cr'` on `text` — `convertLineEndings` rewrites a stray LF
  *     *back* into CR server-side, so a mangled CR repairs itself.
+ *
+ * `keys` is the fourth form: named keys ("up", "pf1") encoded for the target's
+ * terminal dialect, so a caller needn't know that "up" is ^K on an ADM-3A.
  */
 
 import { convertLineEndings, LineEnding } from '../replay-engine';
 import { ServiceError } from './service-error';
+import {
+  DEFAULT_TERMINAL_TYPE,
+  NAMED_KEYS,
+  NamedKey,
+  TerminalType,
+  encodeNamedKeys,
+  unsupportedKeys,
+} from './terminal-dialect';
 
 export { LineEnding };
 
-/** A keystroke payload: exactly one of `text`, `bytes`, or `base64`. */
+/** A keystroke payload: exactly one of `text`, `bytes`, `base64`, or `keys`. */
 export interface ConsoleInput {
   /** Characters to send. Subject to `lineEnding` conversion. */
   text?: string;
@@ -27,7 +38,10 @@ export interface ConsoleInput {
   bytes?: number[];
   /** Exact bytes as base64 — the same guarantee as `bytes`, for longer payloads. */
   base64?: string;
-  /** Line ending applied to `text` only. Ignored for `bytes`/`base64`. */
+  /** Named keys (up, down, left, right, home, end, pageup, pagedown, insert,
+   *  pf1–pf4), encoded for the console's terminal dialect. */
+  keys?: NamedKey[];
+  /** Line ending applied to `text` only. Ignored for `bytes`/`base64`/`keys`. */
   lineEnding?: LineEnding;
 }
 
@@ -47,16 +61,37 @@ const TERMINATORS: Record<Exclude<LineEnding, 'raw'>, Buffer> = {
  * `"DIR"` executes. `bytes`/`base64` pass through verbatim — they are already
  * exact, and converting them would corrupt binary keystrokes.
  */
-export function encodeConsoleInput(input: ConsoleInput, defaultMode: LineEnding): Buffer {
-  const provided = (['text', 'bytes', 'base64'] as const).filter((k) => input[k] !== undefined);
+export function encodeConsoleInput(
+  input: ConsoleInput,
+  defaultMode: LineEnding,
+  terminalType: TerminalType = DEFAULT_TERMINAL_TYPE,
+): Buffer {
+  const provided = (['text', 'bytes', 'base64', 'keys'] as const).filter((k) => input[k] !== undefined);
   if (provided.length === 0) {
-    throw new ServiceError('One of `text`, `bytes`, or `base64` is required', 400);
+    throw new ServiceError('One of `text`, `bytes`, `base64`, or `keys` is required', 400);
   }
   if (provided.length > 1) {
     throw new ServiceError(
-      `Provide only one of \`text\`, \`bytes\`, or \`base64\` (got ${provided.join(', ')})`,
+      `Provide only one of \`text\`, \`bytes\`, \`base64\`, or \`keys\` (got ${provided.join(', ')})`,
       400,
     );
+  }
+
+  if (input.keys !== undefined) {
+    if (!Array.isArray(input.keys) || input.keys.length === 0) {
+      throw new ServiceError('`keys` must be a non-empty array of key names', 400);
+    }
+    const unknown = input.keys.filter((k) => !(NAMED_KEYS as readonly string[]).includes(k));
+    if (unknown.length > 0) {
+      throw new ServiceError(`Unknown key name(s): ${unknown.join(', ')}. Known: ${NAMED_KEYS.join(', ')}`, 400);
+    }
+    // Refuse rather than silently drop: an agent pressing PgUp on an ADM-3A
+    // should learn the machine has no such key, not see nothing happen.
+    const missing = unsupportedKeys(terminalType, input.keys);
+    if (missing.length > 0) {
+      throw new ServiceError(`A ${terminalType} terminal has no ${missing.join(', ')} key`, 400);
+    }
+    return Buffer.from(encodeNamedKeys(terminalType, input.keys), 'latin1');
   }
 
   if (input.bytes !== undefined) {

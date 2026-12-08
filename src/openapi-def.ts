@@ -163,6 +163,12 @@ export const openapiDefinition: Options = {
             cpuKind: { type: 'string', enum: ['i8080', 'z80'] },
             clock: { description: "Clock: { hz: number } or the string 'max'." },
             resetVector: { type: 'integer', example: 65280 },
+            terminalType: {
+              type: 'string',
+              enum: ['vt102', 'vt52', 'adm3a'],
+              default: 'vt102',
+              description: "Console terminal dialect the machine's software is installed for. Metadata like notes: never part of the digest; changing it on a user profile writes a new version.",
+            },
             memory: {
               type: 'array',
               description: 'Memory/ROM layout; a ROM region carries its bytes as base64 in `image`.',
@@ -346,6 +352,11 @@ export const openapiDefinition: Options = {
             targetHz: { oneOf: [{ type: 'number' }, { type: 'string', enum: ['max'] }], nullable: true },
             uptimeSeconds: { type: 'integer', nullable: true, description: 'Seconds since last start (running only).' },
             headless: { type: 'boolean', description: 'Running with no live console subscriber (agent-spun, unattended).' },
+            terminalType: {
+              type: 'string',
+              enum: ['vt102', 'vt52', 'adm3a'],
+              description: "Console terminal dialect the machine's software speaks. The console stream is raw; the browser console renders this dialect, and its escapes are what /console output contains.",
+            },
             disks: {
               type: 'array',
               description: 'Bound disks (operator mounts) with per-instance copy-on-write dirty state.',
@@ -369,6 +380,7 @@ export const openapiDefinition: Options = {
             preset: { type: 'string', example: 'imsai-cpm', description: 'Built-in preset id (see GET /api/instances/presets).' },
             profile: { type: 'object', additionalProperties: true, description: 'Inline MachineProfile (cpuKind, clock, resetVector, memory[], cards[], consoleCardId).' },
             speed: { oneOf: [{ type: 'number' }, { type: 'string', enum: ['max'] }], description: 'Launch speed: Hz (e.g. 2000000 for authentic 2 MHz) or "max".' },
+            terminalType: { type: 'string', enum: ['vt102', 'vt52', 'adm3a'], description: "Console dialect override for this run; default is the profile's (vt102 for presets/inline)." },
           },
         },
         SystemInfo: {

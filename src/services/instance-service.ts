@@ -35,6 +35,7 @@ import {
   applyHardwareToDisks,
   ApplyHardwareResult,
 } from './disk-metadata-service';
+import { DEFAULT_TERMINAL_TYPE, TerminalType, isTerminalType } from './terminal-dialect';
 
 const log = createLogger('instance-service');
 
@@ -95,6 +96,15 @@ export interface InstanceSpecInput {
   profile?: MachineProfile;
   /** Launch-time speed override: a Hz number (e.g. 2000000 for authentic 2 MHz) or 'max'. */
   speed?: number | 'max';
+  /** Launch-time console dialect override; default is the profile's (or vt102). */
+  terminalType?: TerminalType;
+}
+
+/** Validate a launch-time terminal-type override (undefined passes). */
+function normalizeTerminalType(v: unknown): TerminalType | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (isTerminalType(v)) return v;
+  throw new ServiceError(`terminalType must be 'vt102', 'vt52' or 'adm3a', got ${JSON.stringify(v)}`, 400);
 }
 
 /** Normalize a speed input (number | 'max' | numeric string) or undefined. */
@@ -112,10 +122,10 @@ function normalizeSpeed(speed: unknown): number | 'max' | undefined {
 async function resolveSpec(
   deps: Dependencies,
   input: InstanceSpecInput,
-): Promise<{ profile: MachineProfile; profileRef: string; panelBase: 'oct' | 'hex'; uppercaseInput: boolean }> {
+): Promise<{ profile: MachineProfile; profileRef: string; panelBase: 'oct' | 'hex'; uppercaseInput: boolean; terminalType: TerminalType }> {
   if (input.profileRef) {
     const { profile, doc } = await resolveProfileRef(deps, input.profileRef);
-    return { profile, profileRef: doc.id, panelBase: doc.panelBase, uppercaseInput: doc.uppercaseInput };
+    return { profile, profileRef: doc.id, panelBase: doc.panelBase, uppercaseInput: doc.uppercaseInput, terminalType: doc.terminalType };
   }
   if (input.preset) {
     const preset: MachinePreset | undefined = getPreset(input.preset);
@@ -125,10 +135,16 @@ async function resolveSpec(
         404,
       );
     }
-    return { profile: preset.build(), profileRef: `preset:${preset.id}`, panelBase: 'oct', uppercaseInput: preset.uppercaseInput ?? false };
+    return {
+      profile: preset.build(),
+      profileRef: `preset:${preset.id}`,
+      panelBase: 'oct',
+      uppercaseInput: preset.uppercaseInput ?? false,
+      terminalType: preset.terminalType ?? DEFAULT_TERMINAL_TYPE,
+    };
   }
   if (input.profile) {
-    return { profile: input.profile, profileRef: 'inline', panelBase: 'oct', uppercaseInput: false };
+    return { profile: input.profile, profileRef: 'inline', panelBase: 'oct', uppercaseInput: false, terminalType: DEFAULT_TERMINAL_TYPE };
   }
   throw new ServiceError('A `profileRef`, `preset`, or inline `profile` is required', 400);
 }
@@ -200,8 +216,12 @@ export async function createTransientInstance(
   input: InstanceSpecInput,
   driver: InstanceDriver,
 ): Promise<InstanceInfo> {
-  const { profile, profileRef, panelBase, uppercaseInput } = await resolveSpec(deps, input);
-  return manager(deps).createTransient(profile, profileRef, driver, normalizeSpeed(input.speed), panelBase, uppercaseInput);
+  const terminalOverride = normalizeTerminalType(input.terminalType);
+  const { profile, profileRef, panelBase, uppercaseInput, terminalType } = await resolveSpec(deps, input);
+  return manager(deps).createTransient(
+    profile, profileRef, driver, normalizeSpeed(input.speed), panelBase, uppercaseInput,
+    terminalOverride ?? terminalType,
+  );
 }
 
 export async function defineInstance(
@@ -209,8 +229,12 @@ export async function defineInstance(
   input: InstanceSpecInput,
   driver: InstanceDriver,
 ): Promise<InstanceInfo> {
-  const { profile, profileRef, panelBase, uppercaseInput } = await resolveSpec(deps, input);
-  return manager(deps).define(profile, profileRef, driver, normalizeSpeed(input.speed), panelBase, uppercaseInput);
+  const terminalOverride = normalizeTerminalType(input.terminalType);
+  const { profile, profileRef, panelBase, uppercaseInput, terminalType } = await resolveSpec(deps, input);
+  return manager(deps).define(
+    profile, profileRef, driver, normalizeSpeed(input.speed), panelBase, uppercaseInput,
+    terminalOverride ?? terminalType,
+  );
 }
 
 export async function startInstance(deps: Dependencies, id: string): Promise<InstanceInfo> {
@@ -386,7 +410,7 @@ export function writeInstanceConsole(
 ): number {
   // A bare string keeps the original contract: raw bytes, no line-ending help.
   const payload: ConsoleInput = typeof input === 'string' ? { text: input, lineEnding: 'raw' } : input;
-  const buf = encodeConsoleInput(payload, 'raw');
+  const buf = encodeConsoleInput(payload, 'raw', manager(deps).getTerminalType(id));
   manager(deps).writeConsole(id, buf);
   return buf.length;
 }
@@ -430,7 +454,7 @@ export async function runInstanceCommand(
   const mgr = manager(deps);
   const hub = mgr.getConsole(id);
   // Encode before touching the console so a bad payload changes nothing.
-  const buf = encodeConsoleInput(opts, 'cr' as LineEnding);
+  const buf = encodeConsoleInput(opts, 'cr' as LineEnding, mgr.getTerminalType(id));
   const untilRe = opts.until ? compileUntil(opts.until) : undefined;
 
   const adapter = new ConsoleWaitAdapter(hub);
@@ -459,8 +483,9 @@ export function readInstanceConsole(
   deps: Dependencies,
   id: string,
   cursor = 0,
-): { data: string; cursor: number } {
-  return manager(deps).readConsole(id, cursor);
+): { data: string; cursor: number; terminalType: TerminalType } {
+  // The dialect rides along so a reader of raw output knows what its escapes mean.
+  return { ...manager(deps).readConsole(id, cursor), terminalType: manager(deps).getTerminalType(id) };
 }
 
 /** The keyboard cards a running instance exposes, with pending key counts (5.9). */

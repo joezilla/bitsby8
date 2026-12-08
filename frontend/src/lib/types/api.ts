@@ -1,3 +1,7 @@
+import type { TerminalType } from '$lib/terminal/emulation';
+
+export type { TerminalType };
+
 /** Types mirroring the backend API responses. */
 
 export interface ServerStatus {
@@ -306,6 +310,8 @@ export interface MachineProfile {
   /** Fold operator a–z keystrokes to A–Z at the console RX for upper-case-only
    *  machines (SOLOS-class). Metadata, not hardware. */
   uppercaseInput: boolean;
+  /** Console terminal dialect the machine's software is installed for. Metadata. */
+  terminalType: TerminalType;
   source: string;
   createdAt: string;
 }
@@ -451,6 +457,8 @@ export interface InstanceStatus {
   headless: boolean;
   /** Run-cockpit front-panel LED grouping default, from the profile. */
   panelBase: 'oct' | 'hex';
+  /** Console terminal dialect the machine speaks (profile metadata or launch override). */
+  terminalType: TerminalType;
   disks: DiskBinding[];
 }
 
@@ -605,6 +613,14 @@ export interface KeyboardSettings {
   keyboardDefaults: { enabled: boolean; device: string };
   keyboardDevices: KeyboardDevice[];
   keyboardStatus: KeyboardCaptureStatus | null;
+}
+
+/** The hardware serial terminal's dialect, as /api/settings returns it. */
+export interface TerminalTypeSettings {
+  /** Live override; null = inherit the config-file default. */
+  terminalType: TerminalType | null;
+  terminalTypeDefault: TerminalType;
+  terminalTypeEffective: TerminalType;
 }
 
 export type ConfigDoc = SerialSection &

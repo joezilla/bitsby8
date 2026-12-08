@@ -161,6 +161,10 @@ export interface MachineProfileRecord {
   /** Fold operator a–z keystrokes to A–Z at the console RX (SOLOS-class machines
    * that accept only upper case) — metadata (0/1), not digested. */
   uppercase_input: number;
+  /** Console terminal dialect the machine's software expects ('vt102' | 'vt52' |
+   * 'adm3a') — the browser console renders it and named keys are encoded for it.
+   * Metadata, not digested. Added by {@link ensureColumn}, not a positional migration. */
+  terminal_type: string;
   source: string; // 'user' | 'preset' | 'imported'
   created_at: string;
 }
@@ -508,6 +512,20 @@ export class Database {
     // database that got it through the migration above.
     this.db.exec(POSTMORTEMS_DDL);
     this.db.exec(DISK_META_DDL);
+
+    // Added columns take NO positional slot at all: `ALTER TABLE ADD COLUMN` has no
+    // IF NOT EXISTS, so a slot-collided copy would either be skipped forever or fail
+    // on a database that already has the column. Checking table_info is idempotent.
+    this.ensureColumn('machine_profiles', 'terminal_type', "TEXT NOT NULL DEFAULT 'vt102'");
+  }
+
+  /** Add a column if it is missing. `table`/`column`/`ddl` are trusted literals. */
+  private ensureColumn(table: string, column: string, ddl: string): void {
+    const cols = this.db!.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === column)) {
+      this.db!.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+      console.log(`Added column ${table}.${column}`);
+    }
   }
 
   /**
@@ -1062,9 +1080,9 @@ export class Database {
     this.ensureInitialized();
     // Versions are immutable — a colliding (name, version) is a conflict, not an upsert.
     this.db!.prepare(
-      `INSERT INTO machine_profiles (id, name, version, digest, cpu_kind, profile, notes, panel_base, uppercase_input, source, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`
-    ).run(rec.id, rec.name, rec.version, rec.digest, rec.cpu_kind, rec.profile, rec.notes, rec.panel_base, rec.uppercase_input, rec.source);
+      `INSERT INTO machine_profiles (id, name, version, digest, cpu_kind, profile, notes, panel_base, uppercase_input, terminal_type, source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`
+    ).run(rec.id, rec.name, rec.version, rec.digest, rec.cpu_kind, rec.profile, rec.notes, rec.panel_base, rec.uppercase_input, rec.terminal_type, rec.source);
   }
 
   async getMachineProfileById(id: string): Promise<MachineProfileRecord | undefined> {
@@ -1078,12 +1096,12 @@ export class Database {
    * version. Used only for preset templates, which are living, not versioned. */
   async updateMachineProfileContent(
     id: string,
-    fields: { digest: string; cpu_kind: string; profile: string; notes: string | null; panel_base: string; uppercase_input: number },
+    fields: { digest: string; cpu_kind: string; profile: string; notes: string | null; panel_base: string; uppercase_input: number; terminal_type: string },
   ): Promise<void> {
     this.ensureInitialized();
     this.db!.prepare(
-      'UPDATE machine_profiles SET digest = ?, cpu_kind = ?, profile = ?, notes = ?, panel_base = ?, uppercase_input = ? WHERE id = ?'
-    ).run(fields.digest, fields.cpu_kind, fields.profile, fields.notes, fields.panel_base, fields.uppercase_input, id);
+      'UPDATE machine_profiles SET digest = ?, cpu_kind = ?, profile = ?, notes = ?, panel_base = ?, uppercase_input = ?, terminal_type = ? WHERE id = ?'
+    ).run(fields.digest, fields.cpu_kind, fields.profile, fields.notes, fields.panel_base, fields.uppercase_input, fields.terminal_type, id);
   }
 
   /** All versions of a profile name, newest-created first. `rowid` is a

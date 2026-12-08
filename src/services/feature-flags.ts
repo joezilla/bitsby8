@@ -5,6 +5,7 @@
  */
 
 import { Database } from '../database';
+import { TerminalType, isTerminalType } from './terminal-dialect';
 
 /** Gates the multi-client disk-serving capability (concurrent clients +
  *  per-client copy-on-write "splinter" images). Default OFF: the server
@@ -87,4 +88,21 @@ export async function setKeyboardCaptureDevice(
   device: string | null,
 ): Promise<void> {
   await db.setSetting(KEYBOARD_CAPTURE_DEVICE_KEY, device ?? '');
+}
+
+/** Live override of the config file's `terminalType`: the dialect the hardware
+ *  serial terminal speaks (vt102 | vt52 | adm3a). Unset means "inherit the
+ *  install-time default". Virtual instances take theirs from the profile. */
+export const TERMINAL_TYPE_KEY = 'terminalType';
+
+export async function getTerminalTypeOverride(db: Pick<Database, 'getSetting'>): Promise<TerminalType | null> {
+  const v = await db.getSetting(TERMINAL_TYPE_KEY);
+  return isTerminalType(v) ? v : null;
+}
+
+export async function setTerminalTypeOverride(
+  db: Pick<Database, 'setSetting'>,
+  type: TerminalType | null,
+): Promise<void> {
+  await db.setSetting(TERMINAL_TYPE_KEY, type ?? '');
 }
