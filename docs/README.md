@@ -12,6 +12,7 @@ install it. This directory holds the detail.
 | Doc | For |
 |---|---|
 | [`WEB-INTERFACE.md`](WEB-INTERFACE.md) | Walkthrough of the web UI, page by page |
+| [`HARDWARE.md`](HARDWARE.md) | Connecting a real Altair: FDC+ serial, console port, USB keyboard, terminal types |
 | [`LAUNCHER.md`](LAUNCHER.md) | The `bitsby8.sh` helper script and its modes |
 | [`../DEBIAN-PACKAGE.md`](../DEBIAN-PACKAGE.md) | Building and installing the `.deb`, systemd service |
 | [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) | When it doesn't work |
