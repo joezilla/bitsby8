@@ -369,6 +369,45 @@ describe('profile-service: panel base (display metadata, not hardware)', () => {
   });
 });
 
+describe('profile-service: terminal type (console dialect metadata)', () => {
+  test('defaults to vt102; stores an explicit dialect; NOT part of the content digest', async () => {
+    const deps = await makeDeps();
+    const plain = await createProfile(deps, { name: 'tt-plain', ...content });
+    expect(plain.terminalType).toBe('vt102');
+    const adm = await createProfile(deps, { name: 'tt-adm', terminalType: 'adm3a', ...content });
+    expect(adm.terminalType).toBe('adm3a');
+    expect(adm.digest).toBe(plain.digest);
+  });
+
+  test('changing only terminalType makes a new version with the same digest; clone keeps it', async () => {
+    const deps = await makeDeps();
+    const v1 = await createProfile(deps, { name: 'tt-upd', ...content });
+    const v2 = await updateProfile(deps, v1.id, { terminalType: 'vt52' });
+    expect(v2.terminalType).toBe('vt52');
+    expect(v2.version).not.toBe(v1.version);
+    expect(v2.digest).toBe(v1.digest);
+    // Same value again is a no-op (no new version).
+    expect((await updateProfile(deps, v2.id, { terminalType: 'vt52' })).version).toBe(v2.version);
+    expect((await cloneProfile(deps, v2.id, 'tt-clone')).terminalType).toBe('vt52');
+  });
+
+  test('an unknown dialect is a 400, on create, update and preset create', async () => {
+    const deps = await makeDeps();
+    await expect(createProfile(deps, { name: 'tt-bad', terminalType: 'h19' as never, ...content }))
+      .rejects.toMatchObject({ statusCode: 400 });
+    const v1 = await createProfile(deps, { name: 'tt-bad2', ...content });
+    await expect(updateProfile(deps, v1.id, { terminalType: 'h19' as never })).rejects.toMatchObject({ statusCode: 400 });
+    await expect(createProfileFromPreset(deps, 'imsai-cpm', 'tt-bad3', undefined, 'x' as never))
+      .rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  test('a preset-created profile takes the requested dialect', async () => {
+    const deps = await makeDeps();
+    const p = await createProfileFromPreset(deps, 'imsai-cpm', 'tt-preset', undefined, 'adm3a');
+    expect(p.terminalType).toBe('adm3a');
+  });
+});
+
 describe('profile-service: uppercase input (SOLOS-class keyboard metadata)', () => {
   test('defaults to false; stores an explicit flag; NOT part of the content digest', async () => {
     const deps = await makeDeps();

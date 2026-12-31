@@ -398,6 +398,23 @@ describe('migration slot collision', () => {
     await db.setDiskTags('cpm.dsk', ['x']);
     expect(await db.getDiskTags('cpm.dsk')).toEqual(['x']);
   });
+
+  test('machine_profiles.terminal_type is added without a migration slot, idempotently', async () => {
+    const { dbPath, deps } = await makeDeps();
+    await deps.database.close();
+    const cols = (p: string) => {
+      const raw = new BetterSqlite3(p);
+      const names = (raw.prepare('PRAGMA table_info(machine_profiles)').all() as { name: string }[]).map((c) => c.name);
+      raw.close();
+      return names;
+    };
+    expect(cols(dbPath)).toContain('terminal_type');
+    // A second start must not try to add it again (ALTER would throw).
+    const db = new Database(dbPath);
+    await db.initialize();
+    await db.close();
+    expect(cols(dbPath).filter((c) => c === 'terminal_type')).toHaveLength(1);
+  });
 });
 
 describe('quick-tag from a machine', () => {

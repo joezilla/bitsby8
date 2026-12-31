@@ -18,6 +18,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { KeyTranslator, BackspaceMode, EnterMode } from './key-translator';
+import { TerminalType } from '../terminal-dialect';
+import { resolveSerialTerminalType } from '../terminal-settings';
 import { openEventSource, EventSource, OpenOptions } from './event-source';
 import {
   getKeyboardCaptureEnabled,
@@ -60,6 +62,8 @@ export interface EffectiveKeyboardSettings {
   backspace: BackspaceMode;
   enter: EnterMode;
   helperPath: string;
+  /** The serial terminal's dialect (live DB setting over the config default). */
+  terminal: TerminalType;
 }
 
 /** The subset of Dependencies this service touches (keeps tests small). */
@@ -117,6 +121,7 @@ export async function resolveKeyboardSettings(
     helperPath: typeof file.helperPath === 'string' && file.helperPath
       ? file.helperPath
       : DEFAULT_HELPER_PATH,
+    terminal: await resolveSerialTerminalType(deps),
   };
 }
 

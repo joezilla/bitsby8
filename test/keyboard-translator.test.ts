@@ -76,6 +76,20 @@ describe('KeyTranslator', () => {
     expect(t.feed(press(59 /* F1 */))).toBeNull();
   });
 
+  test('navigation keys follow the terminal dialect', () => {
+    const vt52 = new KeyTranslator({ terminal: 'vt52' });
+    expect(vt52.feed(press(KEY.UP))?.toString('latin1')).toBe('\x1bA');
+    expect(vt52.feed(press(KEY.LEFT))?.toString('latin1')).toBe('\x1bD');
+    expect(vt52.feed(press(KEY.PAGEUP))).toBeNull(); // a VT52 has no Page Up
+
+    const adm = new KeyTranslator({ terminal: 'adm3a' });
+    expect(adm.feed(press(KEY.UP))?.toString('latin1')).toBe('\x0b');
+    expect(adm.feed(press(KEY.RIGHT))?.toString('latin1')).toBe('\x0c');
+    expect(adm.feed(press(KEY.HOME))?.toString('latin1')).toBe('\x1e');
+    // Typing is unaffected by the dialect.
+    expect(adm.feed(press(A))?.toString('latin1')).toBe('a');
+  });
+
   test('rejects an unknown layout', () => {
     expect(() => new KeyTranslator({ layout: 'xx' })).toThrow(/Unknown keyboard layout/);
   });

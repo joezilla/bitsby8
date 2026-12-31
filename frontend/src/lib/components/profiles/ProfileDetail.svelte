@@ -13,6 +13,7 @@
   import BurnEpromModal from '$lib/components/profiles/BurnEpromModal.svelte';
   import MemoryRibbon from '$lib/components/profiles/MemoryRibbon.svelte';
   import ProfileDisks from '$lib/components/profiles/ProfileDisks.svelte';
+  import { TERMINAL_TYPES, TERMINAL_LABELS, type TerminalType } from '$lib/terminal/emulation';
 
   interface Props {
     id: string;
@@ -37,6 +38,7 @@
   let notes = $state('');
   let panelBase = $state<'oct' | 'hex'>('oct');
   let uppercaseInput = $state(false);
+  let terminalType = $state<TerminalType>('vt102');
   let editCards = $state<ProfileCardInstance[]>([]);
 
   const catalogTypeOf = (ref: string) =>
@@ -145,6 +147,7 @@
       (notes ?? '') !== (profile.notes ?? '') ||
       panelBase !== profile.panelBase ||
       uppercaseInput !== profile.uppercaseInput ||
+      terminalType !== (profile.terminalType ?? 'vt102') ||
       cardsChanged
     );
   });
@@ -157,6 +160,7 @@
     notes = p.notes ?? '';
     panelBase = p.panelBase ?? 'oct';
     uppercaseInput = p.uppercaseInput ?? false;
+    terminalType = p.terminalType ?? 'vt102';
     editCards = structuredClone(p.cards);
   }
 
@@ -193,6 +197,7 @@
         notes,
         panelBase,
         uppercaseInput,
+        terminalType,
         cards: editCards,
       };
       const { profile: np } = await api.updateProfile(profile.id, patch);
@@ -556,6 +561,16 @@
           <label><input type="checkbox" bind:checked={uppercaseInput} /> upper-case only</label>
         </div>
       </div>
+      <div class="spec-cell" title="The terminal the machine's software is installed for. The console renders it and cursor keys are sent in its codes.">
+        <div class="spec-lab">Terminal</div>
+        <div class="spec-val">
+          <select class="term-sel" bind:value={terminalType} aria-label="Console terminal type">
+            {#each TERMINAL_TYPES as t (t)}
+              <option value={t}>{TERMINAL_LABELS[t]}</option>
+            {/each}
+          </select>
+        </div>
+      </div>
     </div>
 
     <Card raised>
@@ -853,6 +868,16 @@
     letter-spacing: 0.04em;
     color: var(--fg-3);
     margin-bottom: 7px;
+  }
+  .term-sel {
+    height: 28px;
+    padding: 0 6px;
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--fg-1);
+    font-family: 'IBM Plex Mono', 'JetBrains Mono', monospace;
+    font-size: 13px;
   }
   .spec-val {
     color: var(--fg-1);

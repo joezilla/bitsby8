@@ -5,6 +5,8 @@
   import { WebglAddon } from '@xterm/addon-webgl';
   import '@xterm/xterm/css/xterm.css';
   import { socket } from '$lib/services/socket';
+  import { DialectBridge } from '$lib/terminal/console-terminal';
+  import type { TerminalType } from '$lib/terminal/emulation';
   import Icon from '$lib/components/shared/Icon.svelte';
 
   interface Props {
@@ -16,11 +18,21 @@
     /** Grab focus on mount. Off when the cockpit routes the keyboard elsewhere,
      * so the xterm doesn't steal keystrokes meant for a keyboard card. */
     autofocus?: boolean;
+    /** The machine's console dialect (from its profile); vt102 when absent. */
+    terminalType?: TerminalType;
   }
-  let { instanceId, title, onClose = () => {}, embedded = false, autofocus = true }: Props = $props();
+  let {
+    instanceId,
+    title,
+    onClose = () => {},
+    embedded = false,
+    autofocus = true,
+    terminalType = 'vt102',
+  }: Props = $props();
 
   let containerEl: HTMLDivElement;
   let term: Terminal | null = null;
+  let bridge: DialectBridge | null = null;
   let fitAddon: FitAddon | null = null;
   let resizeObserver: ResizeObserver | null = null;
 
@@ -28,7 +40,7 @@
     typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
   function handleData({ instanceId: iid, data }: { instanceId: string; data: number[] }) {
-    if (iid === instanceId) term?.write(new Uint8Array(data));
+    if (iid === instanceId) bridge?.write(new Uint8Array(data));
   }
 
   onMount(() => {
@@ -51,8 +63,12 @@
       /* canvas fallback is fine */
     }
 
-    // Keystrokes → the emulated console (RX).
-    term.onData((d) => socket.emit('instance:console:write', { instanceId, data: d }));
+    // Keystrokes → the emulated console (RX), encoded for the machine's dialect.
+    const send = (data: string) => {
+      if (data) socket.emit('instance:console:write', { instanceId, data });
+    };
+    bridge = new DialectBridge(term, terminalType, send);
+    term.onData((d) => send(bridge!.encode(d)));
     // Machine output (TX) → the terminal. Subscribing also clears the headless badge.
     socket.on('instance:console:data', handleData);
     socket.emit('instance:console:subscribe', { instanceId });
@@ -68,6 +84,12 @@
     resizeObserver?.disconnect();
     term?.dispose();
     term = null;
+    bridge = null;
+  });
+
+  // The instance's dialect can arrive after mount (status refresh).
+  $effect(() => {
+    bridge?.setType(terminalType);
   });
 </script>
 

@@ -182,4 +182,37 @@ describe('settings routes', () => {
       expect(reconfigure).not.toHaveBeenCalled();
     });
   });
+  describe('serial terminal dialect (live override over the config default)', () => {
+    test('GET reports vt102 when nothing is set, and the config-file default when it is', async () => {
+      const plain = await request(buildApp().app).get('/api/settings');
+      expect(plain.body).toMatchObject({ terminalType: null, terminalTypeDefault: 'vt102', terminalTypeEffective: 'vt102' });
+      const filed = await request(buildApp({ runtimeConfig: { terminalType: 'vt52' } }).app).get('/api/settings');
+      expect(filed.body).toMatchObject({ terminalType: null, terminalTypeDefault: 'vt52', terminalTypeEffective: 'vt52' });
+    });
+
+    test('PUT overrides live, re-keys the USB keyboard on a real change, and null inherits again', async () => {
+      const reconfigure = jest.fn(async () => undefined);
+      const { app } = buildApp({
+        runtimeConfig: { terminalType: 'vt52' },
+        keyboardCapture: { reconfigure, listDevices: () => [], getStatus: () => null },
+      });
+      const set = await request(app).put('/api/settings').send({ terminalType: 'adm3a' });
+      expect(set.status).toBe(200);
+      expect(set.body).toMatchObject({ terminalType: 'adm3a', terminalTypeEffective: 'adm3a' });
+      expect(reconfigure).toHaveBeenCalledTimes(1);
+
+      await request(app).put('/api/settings').send({ terminalType: 'adm3a' }); // same value
+      expect(reconfigure).toHaveBeenCalledTimes(1);
+
+      const cleared = await request(app).put('/api/settings').send({ terminalType: null });
+      expect(cleared.body).toMatchObject({ terminalType: null, terminalTypeEffective: 'vt52' });
+    });
+
+    test('PUT rejects an unknown dialect and applies nothing else', async () => {
+      const { app, deps } = buildApp();
+      const res = await request(app).put('/api/settings').send({ jevPostmortem: true, terminalType: 'h19' });
+      expect(res.status).toBe(400);
+      expect(await deps.database.getSetting('jevPostmortem')).toBeNull();
+    });
+  });
 });

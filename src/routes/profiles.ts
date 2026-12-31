@@ -186,7 +186,7 @@ export function registerProfileRoutes(router: Router, deps: Dependencies): void 
       const body = req.body ?? {};
       if (typeof body.name !== 'string') throw new ServiceError('`name` is required', 400);
       const profile = body.preset
-        ? await createProfileFromPreset(deps, body.preset, body.name, body.notes)
+        ? await createProfileFromPreset(deps, body.preset, body.name, body.notes, body.terminalType)
         : await createProfile(deps, body);
       res.json({ profile });
     } catch (error) {

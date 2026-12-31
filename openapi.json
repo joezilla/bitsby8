@@ -311,6 +311,16 @@
             "type": "integer",
             "example": 65280
           },
+          "terminalType": {
+            "type": "string",
+            "enum": [
+              "vt102",
+              "vt52",
+              "adm3a"
+            ],
+            "default": "vt102",
+            "description": "Console terminal dialect the machine's software is installed for. Metadata like notes: never part of the digest; changing it on a user profile writes a new version."
+          },
           "memory": {
             "type": "array",
             "description": "Memory/ROM layout; a ROM region carries its bytes as base64 in `image`.",
@@ -706,6 +716,15 @@
             "type": "boolean",
             "description": "Running with no live console subscriber (agent-spun, unattended)."
           },
+          "terminalType": {
+            "type": "string",
+            "enum": [
+              "vt102",
+              "vt52",
+              "adm3a"
+            ],
+            "description": "Console terminal dialect the machine's software speaks. The console stream is raw; the browser console renders this dialect, and its escapes are what /console output contains."
+          },
           "disks": {
             "type": "array",
             "description": "Bound disks (operator mounts) with per-instance copy-on-write dirty state.",
@@ -761,6 +780,15 @@
               }
             ],
             "description": "Launch speed: Hz (e.g. 2000000 for authentic 2 MHz) or \"max\"."
+          },
+          "terminalType": {
+            "type": "string",
+            "enum": [
+              "vt102",
+              "vt52",
+              "adm3a"
+            ],
+            "description": "Console dialect override for this run; default is the profile's (vt102 for presets/inline)."
           }
         }
       },
@@ -1672,6 +1700,36 @@
                       "nullable": true,
                       "readOnly": true,
                       "description": "Live capture status (state disabled|waiting|capturing|error, grabbed, keysSent, keysDropped, lastError). Also pushed over socket.io as `keyboard:status`."
+                    },
+                    "terminalType": {
+                      "type": "string",
+                      "enum": [
+                        "vt102",
+                        "vt52",
+                        "adm3a"
+                      ],
+                      "nullable": true,
+                      "description": "Live override of the dialect the hardware serial terminal speaks (screen rendering, arrow keys, USB keyboard). null = inherit the config file's `terminalType`. Virtual instances take theirs from the machine profile."
+                    },
+                    "terminalTypeDefault": {
+                      "type": "string",
+                      "enum": [
+                        "vt102",
+                        "vt52",
+                        "adm3a"
+                      ],
+                      "readOnly": true,
+                      "description": "Install-time default from the config file's terminal section (vt102 when unset)."
+                    },
+                    "terminalTypeEffective": {
+                      "type": "string",
+                      "enum": [
+                        "vt102",
+                        "vt52",
+                        "adm3a"
+                      ],
+                      "readOnly": true,
+                      "description": "What the serial terminal speaks right now."
                     }
                   }
                 }
@@ -1706,6 +1764,15 @@
                   },
                   "keyboardCaptureDevice": {
                     "type": "string",
+                    "nullable": true
+                  },
+                  "terminalType": {
+                    "type": "string",
+                    "enum": [
+                      "vt102",
+                      "vt52",
+                      "adm3a"
+                    ],
                     "nullable": true
                   }
                 }
@@ -4217,7 +4284,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "Exactly one of `input`, `bytes`, or `base64`.",
+                "description": "Exactly one of `input`, `bytes`, `base64`, or `keys`.",
                 "properties": {
                   "input": {
                     "type": "string",
@@ -4235,6 +4302,28 @@
                   "base64": {
                     "type": "string",
                     "description": "Exact bytes as base64 — same guarantee as `bytes`."
+                  },
+                  "keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "up",
+                        "down",
+                        "left",
+                        "right",
+                        "home",
+                        "end",
+                        "pageup",
+                        "pagedown",
+                        "insert",
+                        "pf1",
+                        "pf2",
+                        "pf3",
+                        "pf4"
+                      ]
+                    },
+                    "description": "Named keys, encoded for the instance's terminalType (e.g. up is ESC [ A on vt102, ESC A on vt52, ^K on adm3a). 400 if the dialect lacks a key."
                   },
                   "lineEnding": {
                     "type": "string",

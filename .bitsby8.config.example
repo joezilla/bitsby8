@@ -32,7 +32,9 @@
   "webHost": "localhost",
 
   "// Terminal serial port (optional second serial port)": "",
-  "// For VT102 terminal emulation via web interface": "",
+  "// For terminal emulation via web interface": "",
+  "// terminalType: vt102 (ANSI, default) | vt52 | adm3a — the install-time default;": "",
+  "// the Terminal page changes it live": "",
   "terminalPort": "/dev/ttyUSB1",
   "terminalBaud": 9600,
   "terminalAutoconnect": false,

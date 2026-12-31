@@ -111,3 +111,40 @@ describe('encodeConsoleInput — rejections', () => {
       encodeConsoleInput({ text: 'DIR', lineEnding: 'nl' as never }, 'cr'));
   });
 });
+
+describe('encodeConsoleInput — named keys, per terminal dialect', () => {
+  const sent = (keys: string[], type: 'vt102' | 'vt52' | 'adm3a') =>
+    encodeConsoleInput({ keys: keys as never }, 'cr', type).toString('latin1');
+
+  test('defaults to vt102 (ANSI)', () => {
+    expect(encodeConsoleInput({ keys: ['up', 'pf1'] }, 'cr').toString('latin1')).toBe('\x1b[A\x1bOP');
+  });
+
+  test('vt52 and adm3a encodings', () => {
+    expect(sent(['up', 'left', 'pf2'], 'vt52')).toBe('\x1bA\x1bD\x1bQ');
+    expect(sent(['up', 'down', 'left', 'right', 'home'], 'adm3a')).toBe('\x0b\x0a\x08\x0c\x1e');
+  });
+
+  test('keys are never line-ending converted (adm3a down is a bare LF)', () => {
+    expect(sent(['down'], 'adm3a')).toBe('\x0a');
+  });
+
+  test('a key the dialect lacks is refused, naming it', () => {
+    expect(() => sent(['pageup'], 'adm3a')).toThrow(/adm3a terminal has no pageup key/);
+  });
+
+  test('unknown key names, an empty list, and mixing with text are 400s', () => {
+    const bad = (fn: () => unknown) => {
+      try {
+        fn();
+        throw new Error('expected a ServiceError');
+      } catch (e) {
+        expect(e).toBeInstanceOf(ServiceError);
+        expect((e as ServiceError).statusCode).toBe(400);
+      }
+    };
+    bad(() => sent(['jump'], 'vt52'));
+    bad(() => encodeConsoleInput({ keys: [] }, 'cr'));
+    bad(() => encodeConsoleInput({ text: 'X', keys: ['up'] }, 'cr'));
+  });
+});

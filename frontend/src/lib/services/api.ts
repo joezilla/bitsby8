@@ -10,6 +10,8 @@ import type {
   HardwareSpec,
   DiskArchiveImportResult,
   DiskBinding,
+  TerminalType,
+  TerminalTypeSettings,
   SnapshotInfo,
   ReadonlyWritePolicy,
   ClientBay,
@@ -329,7 +331,7 @@ export const api = {
         lastStatus: number | null;
         lastRequestAt: string | null;
       };
-    } & KeyboardSettings>('/api/settings'),
+    } & KeyboardSettings & TerminalTypeSettings>('/api/settings'),
   putSettings: (patch: {
     multiClientServing?: boolean;
     writeMaster?: string;
@@ -337,6 +339,7 @@ export const api = {
     jevPostmortem?: boolean;
     keyboardCaptureEnabled?: boolean | null;
     keyboardCaptureDevice?: string | null;
+    terminalType?: TerminalType | null;
   }) =>
     request<{
       success: boolean;
@@ -353,7 +356,7 @@ export const api = {
         lastStatus: number | null;
         lastRequestAt: string | null;
       };
-    } & KeyboardSettings>('/api/settings', {
+    } & KeyboardSettings & TerminalTypeSettings>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),

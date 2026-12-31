@@ -12,6 +12,7 @@
  */
 
 import type { MachineProfile } from './resolver';
+import type { TerminalType } from './terminal-dialect';
 
 /** CDBL (Combo Disk Boot Loader) v3.00 — 256-byte 8080 boot PROM, base64. */
 const CDBL_ROM_B64 =
@@ -56,6 +57,9 @@ export interface MachinePreset {
    * SOLOS-class machines that accept only upper case (the SOL-20). Metadata, not
    * part of build()'s hardware spec; defaults off. */
   uppercaseInput?: boolean;
+  /** Console terminal dialect the shipped software is installed for (vt102 |
+   * vt52 | adm3a). Metadata like `uppercaseInput`; defaults to vt102. */
+  terminalType?: TerminalType;
   /** Boot/startup disks bound to the seeded profile (overlay on the global
    * mounts). Empty/absent for presets that ship without media. */
   disks?: PresetDisk[];

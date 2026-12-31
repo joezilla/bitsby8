@@ -16,11 +16,14 @@
   import Button from '$lib/components/shared/Button.svelte';
   import Modal from '$lib/components/shared/Modal.svelte';
   import type { SerialPortInfo, InstanceStatus, ScriptInfo } from '$lib/types/api';
+  import { DialectBridge } from '$lib/terminal/console-terminal';
+  import { TERMINAL_TYPES, TERMINAL_LABELS, type TerminalType } from '$lib/terminal/emulation';
 
   // Terminal instance (imperative, not reactive)
   let containerEl: HTMLDivElement;
   let term: Terminal | null = null;
   let fitAddon: FitAddon | null = null;
+  let bridge: DialectBridge | null = null;
 
   // Connection targets: hardware serial ports + running virtual instances.
   const INST_PREFIX = 'inst:';
@@ -57,6 +60,38 @@
       return inst ? inst.profileRef : 'virtual console';
     }
     return selectedPort || 'serial';
+  });
+
+  // Terminal dialect (VT102 / VT52 / ADM-3A). The hardware serial port's is a
+  // live server setting (PUT /api/settings — the USB keyboard and MCP use it
+  // too); a virtual instance's comes from its profile, and a pick here
+  // overrides it for this session only.
+  let serialType = $state<TerminalType>('vt102');
+  let instanceTypeOverride = $state<TerminalType | null>(null);
+  const activeType = $derived.by<TerminalType>(() => {
+    if (!instanceSession) return serialType;
+    if (instanceTypeOverride) return instanceTypeOverride;
+    return instances.find((i) => i.id === instanceSession)?.terminalType ?? 'vt102';
+  });
+
+  async function pickTerminalType(type: TerminalType) {
+    if (instanceSession) {
+      instanceTypeOverride = type;
+      return;
+    }
+    const prev = serialType;
+    serialType = type;
+    try {
+      await api.putSettings({ terminalType: type });
+    } catch (e) {
+      serialType = prev;
+      showToast((e as Error).message || 'Could not save terminal type', 'error');
+    }
+  }
+
+  // Apply the dialect live (no-op when unchanged; a switch resets the screen).
+  $effect(() => {
+    bridge?.setType(activeType);
   });
 
   // Key mapping settings (loaded from config, saved via PUT /api/config/terminal)
@@ -149,27 +184,38 @@
       showToast('WebGL unavailable — terminal using canvas renderer', 'warning');
     }
 
-    // Keystrokes → the connected target (virtual instance console or serial).
-    term.onData((data) => {
-      let out = data;
-      if (keySettings.backspaceMode === 'bs' && data === '\x7f') out = '\x08';
-      if (keySettings.crMode === 'crlf' && data === '\r') out = '\r\n';
+    // Answerbacks the emulated terminal itself sends (e.g. VT52 identify) take
+    // the keystroke path but are never recorded or echoed.
+    const sendRaw = (out: string) => {
       if (instanceSession) {
         socket.emit('instance:console:write', { instanceId: instanceSession, data: out });
       } else if ($terminalStatus?.connected) {
         socket.emit('terminal:write', out);
       }
+    };
+    bridge = new DialectBridge(term, activeType, sendRaw);
+
+    // Keystrokes → the connected target (virtual instance console or serial).
+    term.onData((data) => {
+      // Cursor/function keys arrive as VT100 sequences; re-encode for the dialect.
+      let out = bridge ? bridge.encode(data) : data;
+      if (!out) return; // a key this terminal doesn't have
+      if (keySettings.backspaceMode === 'bs' && out === '\x7f') out = '\x08';
+      if (keySettings.crMode === 'crlf' && out === '\r') out = '\r\n';
+      sendRaw(out);
       if (recording) {
         recordBuf += out;
         recordBytes = recordBuf.length;
       }
-      if (keySettings.localEcho) term?.write(out);
+      if (keySettings.localEcho) bridge?.echo(out);
     });
 
     // Serial RX and virtual-instance console RX both write to the same xterm.
-    const handleSerial = (data: number[]) => term?.write(new Uint8Array(data));
+    const handleSerial = (data: number[]) => {
+      if (!instanceSession) bridge?.write(new Uint8Array(data));
+    };
     const handleInstance = ({ instanceId, data }: { instanceId: string; data: number[] }) => {
-      if (instanceSession && instanceId === instanceSession) term?.write(new Uint8Array(data));
+      if (instanceSession && instanceId === instanceSession) bridge?.write(new Uint8Array(data));
     };
     socket.on('terminal:data', handleSerial);
     socket.on('instance:console:data', handleInstance);
@@ -189,6 +235,14 @@
       .catch(() => {
         /* silent — use defaults */
       });
+    api
+      .getSettings()
+      .then((s) => {
+        if (s.terminalTypeEffective) serialType = s.terminalTypeEffective;
+      })
+      .catch(() => {
+        /* silent — vt102 */
+      });
 
     const unsub = terminalStatus.subscribe((status) => {
       if (status?.preferred?.port && !selectedPort) selectedPort = status.preferred.port;
@@ -203,6 +257,7 @@
       unsub();
       const t = term;
       term = null;
+      bridge = null;
       t?.dispose();
     };
   });
@@ -264,6 +319,7 @@
     if (selectedPort.startsWith(INST_PREFIX)) {
       // Virtual instance: subscribe to its emulated serial console.
       const id = selectedPort.slice(INST_PREFIX.length);
+      instanceTypeOverride = null; // start from the machine's own dialect
       instanceSession = id;
       terminalInstanceSession.set(id); // persist so navigating away/back resumes it
       socket.emit('instance:console:subscribe', { instanceId: id });
@@ -502,6 +558,25 @@
     <div class="tright">
       <span class="vdiv"></span>
 
+      <!-- Terminal dialect -->
+      <label
+        class="dialect"
+        title={instanceSession
+          ? 'Terminal type for this session (the machine profile sets its default)'
+          : 'Terminal type of the serial port (saved; also used by the USB keyboard and MCP)'}
+      >
+        <span class="dialect-lab">TERM</span>
+        <select
+          value={activeType}
+          aria-label="Terminal type"
+          onchange={(e) => pickTerminalType((e.currentTarget as HTMLSelectElement).value as TerminalType)}
+        >
+          {#each TERMINAL_TYPES as t (t)}
+            <option value={t}>{TERMINAL_LABELS[t]}</option>
+          {/each}
+        </select>
+      </label>
+
       <!-- CRT phosphor segmented control -->
       <div class="crt-seg" title="CRT phosphor mode">
         <button class="crt-btn" class:active={crtMode === 'off'} aria-label="Plain" title="Plain" onclick={() => setCrt('off')}>
@@ -593,7 +668,7 @@
       <div class="crt-scanlines" aria-hidden="true"></div>
       <div class="crt-vignette" aria-hidden="true"></div>
       <div class="crt-label" style="color: {crtThemes[crtMode].foreground}; text-shadow: 0 0 4px {crtGlow[crtMode]};">
-        {crtMode === 'amber' ? 'AMBER P3' : 'P1 PHOSPHOR'} · 80×24
+        {crtMode === 'amber' ? 'AMBER P3' : 'P1 PHOSPHOR'} · 80×24 · {TERMINAL_LABELS[activeType]}
       </div>
     {/if}
 
@@ -789,6 +864,31 @@
     width: 1px;
     height: 22px;
     background: var(--border-2);
+  }
+
+  .dialect {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px 3px 8px;
+    border-radius: 10px;
+    background: var(--surface-sunken, var(--surface-variant));
+    border: 1px solid var(--border-1);
+  }
+  .dialect-lab {
+    font: var(--text-overline);
+    letter-spacing: 0.06em;
+    color: var(--fg-4);
+  }
+  .dialect select {
+    height: 28px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--fg-1);
+    font-family: 'IBM Plex Mono', 'JetBrains Mono', monospace;
+    font-size: 13px;
+    cursor: pointer;
   }
 
   .crt-seg {
